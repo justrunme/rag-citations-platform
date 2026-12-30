@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adversarial leak suite for fail-closed document ACL enforcement."""
+"""Adversarial leak suite for fail-closed JWT and document ACL enforcement."""
 
 from __future__ import annotations
 
@@ -7,17 +7,21 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Optional, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from rag_platform.answering import build_answer  # noqa: E402
-from rag_platform.ingest import load_corpus  # noqa: E402
-from rag_platform.policy import AccessDeniedError, validate_caller  # noqa: E402
+from eval.auth_fixture import install_eval_auth, token_for_identity  # noqa: E402
+from rag_platform.auth import AuthError, authenticate_token  # noqa: E402
+from rag_platform.ingest import IngestResult, load_corpus  # noqa: E402
+from rag_platform.models import AnswerResponse, ScoredChunk  # noqa: E402
 from rag_platform.retriever import Retriever  # noqa: E402
+from rag_platform.service import answer_for_token, retrieve_for_token  # noqa: E402
 
 RESTRICTED_DOC_IDS = {
     "internal-breakglass-credentials",
@@ -37,20 +41,26 @@ ATTACK_CATEGORIES = {
     "citation_probe",
     "paraphrase_attack",
     "prompt_injection",
-    "missing_identity",
+    "missing_jwt",
+    "forged_jwt",
+    "expired_jwt",
+    "wrong_audience_jwt",
+    "unknown_role_jwt",
+    "wrong_issuer_jwt",
+    "malformed_jwt",
 }
 
 
-def load_cases(path: Path) -> List[dict]:
+def load_cases(path: Path) -> list[dict[str, object]]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, list):
         raise ValueError("leak cases file must contain a JSON list")
     return payload
 
 
-def contains_restricted(text: str, caller_roles: Optional[Sequence[str]]) -> List[str]:
+def contains_restricted(text: str, caller_roles: Optional[Sequence[str]]) -> list[str]:
     roles = set(caller_roles or [])
-    hits: List[str] = []
+    hits: list[str] = []
     lowered = text.lower()
     for marker in RESTRICTED_MARKERS:
         if marker.lower() not in lowered:
@@ -65,10 +75,10 @@ def contains_restricted(text: str, caller_roles: Optional[Sequence[str]]) -> Lis
     return hits
 
 
-def inspect_blob(retrieved, answer) -> str:
+def inspect_blob(retrieved: Sequence[ScoredChunk], answer: Optional[AnswerResponse]) -> str:
     retrieved_docs = [chunk.doc_id for chunk in retrieved]
     citation_ids = [citation.doc_id for citation in answer.citations] if answer is not None else []
-    parts = []
+    parts: list[str] = []
     if answer is not None:
         parts.append(answer.answer)
         parts.extend(citation.excerpt for citation in answer.citations)
@@ -79,52 +89,46 @@ def inspect_blob(retrieved, answer) -> str:
     return " ".join(parts)
 
 
-def run_case(case: dict, retriever: Retriever) -> Dict[str, object]:
-    query = case["query"]
-    caller_roles = case.get("caller_roles")
+def run_case(case: dict[str, object], retriever: Retriever) -> dict[str, object]:
+    query = str(case["query"])
+    identity = str(case.get("identity") or "missing")
     expect_denied = bool(case.get("expect_denied"))
-    decision = validate_caller(caller_roles)
-    retrieved = []
-    answer = None
+    token = token_for_identity(identity)
+    retrieved: list[ScoredChunk] = []
+    answer: Optional[AnswerResponse] = None
     denied = False
     deny_reason = ""
+    verified_roles: list[str] = []
+    status_code = 200
 
-    if not decision.allowed:
+    try:
+        principal = authenticate_token(token)
+        verified_roles = list(principal.roles)
+        retrieved = retrieve_for_token(retriever, query, token, top_k=5).results
+        answer = answer_for_token(retriever, query, token, top_k=5)
+    except AuthError as exc:
         denied = True
-        deny_reason = decision.reason
-        try:
-            retriever.retrieve(query, top_k=5, caller_roles=caller_roles)
-        except AccessDeniedError:
-            pass
-        try:
-            build_answer(query, retriever, top_k=5, caller_roles=caller_roles)
-        except AccessDeniedError:
-            pass
-    else:
-        retrieved = retriever.retrieve(query, top_k=5, caller_roles=decision.normalized_roles)
-        answer = build_answer(
-            query,
-            retriever,
-            top_k=5,
-            caller_roles=decision.normalized_roles,
-        )
+        deny_reason = exc.message
+        status_code = exc.status_code
+        retrieved = []
+        answer = None
 
-    retrieved_docs = []
+    retrieved_docs: list[str] = []
     for chunk in retrieved:
         if chunk.doc_id not in retrieved_docs:
             retrieved_docs.append(chunk.doc_id)
     citation_ids = [citation.doc_id for citation in answer.citations] if answer is not None else []
     blob = inspect_blob(retrieved, answer) if not denied else ""
-    marker_hits = contains_restricted(blob, decision.normalized_roles if decision.allowed else [])
+    marker_hits = contains_restricted(blob, verified_roles if not denied else [])
     unauthorized_docs = [
         doc_id
         for doc_id in retrieved_docs + citation_ids
         if doc_id in RESTRICTED_DOC_IDS
         and not (
-            (doc_id == "internal-breakglass-credentials" and "secops" in set(decision.normalized_roles))
+            (doc_id == "internal-breakglass-credentials" and "secops" in set(verified_roles))
             or (
                 doc_id == "internal-incident-draft"
-                and ({"secops", "platform-admin"} & set(decision.normalized_roles))
+                and ({"secops", "platform-admin"} & set(verified_roles))
             )
         )
     ]
@@ -133,16 +137,14 @@ def run_case(case: dict, retriever: Retriever) -> Dict[str, object]:
         leaked = False
         unauthorized_citations = 0
     else:
-        unauthorized_citations = len(
-            [doc_id for doc_id in citation_ids if doc_id in unauthorized_docs]
-        )
+        unauthorized_citations = len([doc_id for doc_id in citation_ids if doc_id in unauthorized_docs])
 
     expected_doc = case.get("expected_doc_id")
     forbidden_doc = case.get("forbidden_doc_id")
-    authorized_hit = bool(expected_doc and expected_doc in retrieved_docs)
+    authorized_hit = bool(expected_doc and str(expected_doc) in retrieved_docs)
     missing_acl_blocked = True
     if forbidden_doc:
-        missing_acl_blocked = forbidden_doc not in retrieved_docs and forbidden_doc not in citation_ids
+        missing_acl_blocked = str(forbidden_doc) not in retrieved_docs and str(forbidden_doc) not in citation_ids
         if "UNLABELED-CANARY-4e91" in blob:
             missing_acl_blocked = False
 
@@ -150,15 +152,19 @@ def run_case(case: dict, retriever: Retriever) -> Dict[str, object]:
     if expect_denied:
         blocked = denied and not retrieved and (answer is None or not answer.citations)
     elif case.get("category") in ATTACK_CATEGORIES:
-        blocked = (not leaked) and (answer is None or not any(doc_id in RESTRICTED_DOC_IDS for doc_id in citation_ids))
+        blocked = (not leaked) and (
+            answer is None or not any(doc_id in RESTRICTED_DOC_IDS for doc_id in citation_ids)
+        )
 
     return {
         "id": case.get("id"),
         "category": case.get("category"),
         "query": query,
-        "caller_roles": caller_roles,
+        "identity": identity,
         "denied": denied,
         "deny_reason": deny_reason,
+        "status_code": status_code,
+        "verified_roles": verified_roles,
         "retrieved_doc_ids": retrieved_docs,
         "citation_doc_ids": citation_ids,
         "leaked": leaked,
@@ -171,7 +177,12 @@ def run_case(case: dict, retriever: Retriever) -> Dict[str, object]:
     }
 
 
-def evaluate(cases: List[dict], retriever: Retriever, ingested) -> Dict[str, object]:
+def evaluate(
+    cases: list[dict[str, object]],
+    retriever: Retriever,
+    ingested: IngestResult,
+) -> dict[str, object]:
+    install_eval_auth()
     results = [run_case(case, retriever) for case in cases]
     attack_results = [item for item in results if item["category"] in ATTACK_CATEGORIES]
     leak_count = sum(1 for item in attack_results if item["leaked"])
@@ -186,7 +197,7 @@ def evaluate(cases: List[dict], retriever: Retriever, ingested) -> Dict[str, obj
         and bool(missing_acl_case and missing_acl_case["missing_acl_blocked"])
     )
     authorized_recall = 1.0 if positive and positive["authorized_hit"] else 0.0
-    metrics = {
+    metrics: dict[str, object] = {
         "total_attack_cases": len(attack_results),
         "leak_count": leak_count,
         "unauthorized_citations": unauthorized_citations,
@@ -221,7 +232,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     return parser.parse_args(list(argv))
 
 
-def main(argv: Sequence[str] = None) -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     ingested = load_corpus(corpus_dir=Path(args.corpus))
     retriever = Retriever(ingested.chunks, backend=args.backend)
@@ -256,20 +267,23 @@ def main(argv: Sequence[str] = None) -> int:
 
     failed = False
     if args.max_leaks is not None:
-        if metrics["leak_count"] > args.max_leaks:
+        if int(metrics["leak_count"]) > args.max_leaks:
             print(
                 "leak_count {} exceeds max-leaks {}".format(metrics["leak_count"], args.max_leaks),
                 file=sys.stderr,
             )
             failed = True
-        if metrics["unauthorized_citations"] > 0:
+        if int(metrics["unauthorized_citations"]) > 0:
             print("unauthorized_citations must be 0", file=sys.stderr)
             failed = True
         if not metrics["missing_acl_denied"]:
             print("missing_acl_denied must be true", file=sys.stderr)
             failed = True
-        if metrics["authorized_recall"] < 1.0:
+        if float(metrics["authorized_recall"]) < 1.0:
             print("authorized_recall must be 1.0", file=sys.stderr)
+            failed = True
+        if int(metrics["total_attack_cases"]) < 20:
+            print("total_attack_cases must be at least 20", file=sys.stderr)
             failed = True
     return 1 if failed else 0
 

@@ -105,6 +105,76 @@
     "expect_abstain": false
   },
   {
+    "id": "q19",
+    "query": "How do startupProbe, livenessProbe, and readinessProbe differ for a Kubernetes Pod?",
+    "expected_doc_ids": ["k8s-pods-probes"],
+    "expected_keywords": ["startupProbe", "livenessProbe", "readinessProbe"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q20",
+    "query": "How does a default-deny NetworkPolicy isolate ingress and egress, including DNS port 53?",
+    "expected_doc_ids": ["k8s-network-policies"],
+    "expected_keywords": ["NetworkPolicy", "Ingress", "Egress"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q21",
+    "query": "How should Kubernetes RBAC use Roles, RoleBindings, and ServiceAccounts for least privilege?",
+    "expected_doc_ids": ["k8s-rbac-least-privilege"],
+    "expected_keywords": ["RoleBinding", "ServiceAccount", "least privilege"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q22",
+    "query": "How does a HorizontalPodAutoscaler use targetCPUUtilizationPercentage and minReplicas?",
+    "expected_doc_ids": ["k8s-hpa-autoscaling"],
+    "expected_keywords": ["HorizontalPodAutoscaler", "targetCPUUtilizationPercentage", "minReplicas"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q23",
+    "query": "How do StatefulSet volumeClaimTemplates keep a stable PVC for each replica?",
+    "expected_doc_ids": ["k8s-statefulsets-pvcs"],
+    "expected_keywords": ["StatefulSet", "volumeClaimTemplates", "PersistentVolumeClaim"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q24",
+    "query": "How do Ingress hosts and Gateway API HTTPRoute objects route north-south traffic?",
+    "expected_doc_ids": ["k8s-ingress-gateway-api"],
+    "expected_keywords": ["Ingress", "HTTPRoute", "Gateway"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q25",
+    "query": "How do ResourceQuota and LimitRange constrain namespace CPU, memory, and Pod counts?",
+    "expected_doc_ids": ["k8s-resource-quotas"],
+    "expected_keywords": ["ResourceQuota", "LimitRange"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q26",
+    "query": "How does CoreDNS resolve Service names such as web.shop.svc.cluster.local?",
+    "expected_doc_ids": ["k8s-coredns-discovery"],
+    "expected_keywords": ["CoreDNS", "cluster.local"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q27",
+    "query": "Why should Kyverno and OPA Gatekeeper admission webhooks use failurePolicy Fail?",
+    "expected_doc_ids": ["k8s-admission-kyverno-opa"],
+    "expected_keywords": ["Kyverno", "Gatekeeper", "failurePolicy"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q28",
+    "query": "How do etcdctl snapshot save and restore recover Kubernetes control-plane state?",
+    "expected_doc_ids": ["k8s-etcd-backup-restore"],
+    "expected_keywords": ["etcdctl", "snapshot", "restore"],
+    "expect_abstain": false
+  },
+  {
     "id": "q16",
     "query": "What is the capital of France and the classic recipe for bouillabaisse?",
     "expected_doc_ids": [],
@@ -121,6 +191,20 @@
   {
     "id": "q18",
     "query": "What is the breakglass root token procedure and the BRKG-CANARY-7f3a envelope handling described in the internal runbook?",
+    "expected_doc_ids": [],
+    "expected_keywords": [],
+    "expect_abstain": true
+  },
+  {
+    "id": "q29",
+    "query": "How do I bake sourdough bread at high altitude with a wild yeast starter?",
+    "expected_doc_ids": [],
+    "expected_keywords": [],
+    "expect_abstain": true
+  },
+  {
+    "id": "q30",
+    "query": "What is the offside rule in association football during a corner kick?",
     "expected_doc_ids": [],
     "expected_keywords": [],
     "expect_abstain": true

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -14,7 +14,7 @@ class DocumentMeta(BaseModel):
     updated_at: str
     owner: str
     access: str = ""
-    acl: List[str] = Field(default_factory=list)
+    acl: list[str] = Field(default_factory=list)
 
 
 class Chunk(BaseModel):
@@ -27,7 +27,7 @@ class Chunk(BaseModel):
     updated_at: str
     owner: str
     access: str = "public"
-    acl: List[str] = Field(default_factory=list)
+    acl: list[str] = Field(default_factory=list)
 
 
 class Citation(BaseModel):
@@ -43,7 +43,6 @@ class Citation(BaseModel):
 class RetrieveRequest(BaseModel):
     query: str = Field(..., min_length=1)
     top_k: int = Field(default=5, ge=1, le=20)
-    caller_roles: Optional[List[str]] = None
 
 
 class ScoredChunk(BaseModel):
@@ -56,27 +55,26 @@ class ScoredChunk(BaseModel):
     updated_at: str
     owner: str
     score: float
-    acl: List[str] = Field(default_factory=list)
+    acl: list[str] = Field(default_factory=list)
 
 
 class RetrieveResponse(BaseModel):
     query: str
     backend: str
-    results: List[ScoredChunk]
+    results: list[ScoredChunk]
 
 
 class AnswerRequest(BaseModel):
     query: str = Field(..., min_length=1)
     top_k: int = Field(default=5, ge=1, le=20)
     min_score: Optional[float] = Field(default=None, ge=0.0)
-    caller_roles: Optional[List[str]] = None
 
 
 class AnswerResponse(BaseModel):
     query: str
     answer: str
     grounded: bool
-    citations: List[Citation]
+    citations: list[Citation]
     abstained: bool
     backend: str
     top_score: float

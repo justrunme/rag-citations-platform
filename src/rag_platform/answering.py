@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import List, Optional, Sequence, Tuple
+from typing import Optional, Sequence
 
 from rag_platform.models import AnswerResponse, Citation, ScoredChunk
 from rag_platform.policy import is_doc_allowed, require_caller, sanitize_chunk_text
@@ -28,7 +28,7 @@ def default_min_score() -> float:
 
 def _clean_excerpt(text: str) -> str:
     sanitized = sanitize_chunk_text(text)
-    lines = []
+    lines: list[str] = []
     for line in sanitized.splitlines():
         stripped = line.strip()
         if stripped.startswith("#"):
@@ -41,7 +41,7 @@ def _clean_excerpt(text: str) -> str:
     return cleaned
 
 
-def _sentences(text: str) -> List[str]:
+def _sentences(text: str) -> list[str]:
     cleaned = _clean_excerpt(text)
     parts = [part.strip() for part in SENTENCE_RE.split(cleaned) if part.strip()]
     return parts or ([cleaned] if cleaned else [])
@@ -55,7 +55,7 @@ def _overlap_count(query: str, text: str) -> int:
 
 def select_excerpt(query: str, chunk: ScoredChunk, max_sentences: int = 2) -> str:
     query_terms = set(tokenize(query))
-    ranked: List[Tuple[int, int, str]] = []
+    ranked: list[tuple[int, int, str]] = []
     for idx, sentence in enumerate(_sentences(chunk.text)):
         overlap = len(query_terms & set(tokenize(sentence)))
         ranked.append((overlap, -idx, sentence))
@@ -70,9 +70,9 @@ def select_excerpt(query: str, chunk: ScoredChunk, max_sentences: int = 2) -> st
     return excerpt
 
 
-def _distinct_chunks(results: Sequence[ScoredChunk], limit: int) -> List[ScoredChunk]:
-    selected: List[ScoredChunk] = []
-    seen_docs = set()
+def _distinct_chunks(results: Sequence[ScoredChunk], limit: int) -> list[ScoredChunk]:
+    selected: list[ScoredChunk] = []
+    seen_docs: set[str] = set()
     for item in results:
         if item.doc_id in seen_docs:
             continue
@@ -97,7 +97,7 @@ def build_answer(
     top_score = results[0].score if results else 0.0
     backend = retriever.backend
 
-    eligible: List[ScoredChunk] = []
+    eligible: list[ScoredChunk] = []
     for item in results:
         # Defense in depth: drop any chunk that fails ACL before citation assembly.
         if not is_doc_allowed(item.acl, normalized_roles):
@@ -121,8 +121,8 @@ def build_answer(
         )
 
     chosen = _distinct_chunks(eligible, limit=max_citations)
-    citations: List[Citation] = []
-    sentences: List[str] = []
+    citations: list[Citation] = []
+    sentences: list[str] = []
     for item in chosen:
         if not is_doc_allowed(item.acl, normalized_roles):
             continue

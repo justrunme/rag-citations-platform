@@ -5,7 +5,7 @@ on:
   pull_request:
 
 jobs:
-  test-and-eval:
+  quality-and-eval:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -16,110 +16,33 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
+      - name: Install package with development extras
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install -e .
+          pip install -e ".[dev]"
 
-      - name: Run pytest
+      - name: Ruff
+        run: ruff check src/ tests/
+
+      - name: Mypy
+        run: mypy src/
+
+      - name: Pytest
         run: pytest -v
 
+      - name: Build wheel and reinstall
+        run: |
+          python -m build
+          pip install --force-reinstall dist/*.whl
+
       - name: Run evaluation harness
-        run: python eval/run_eval.py --min-hit3 0.85 --min-abstain 1.0 --json-out eval-report.json
+        run: python eval/run_eval.py --backend bm25 --min-hit3 0.85 --min-abstain 1.0 --json-out eval-report.json
 
       - name: Run leak suite
         run: python eval/leak_suite.py --max-leaks 0 --json-out leak-report.json
 
-      - name: MCP stdio smoke test
-        run: |
-          python - <<'PY'
-          import json
-          import subprocess
-          import sys
-
-          messages = [
-              {
-                  "jsonrpc": "2.0",
-                  "id": 1,
-                  "method": "initialize",
-                  "params": {
-                      "protocolVersion": "2024-11-05",
-                      "capabilities": {},
-                      "clientInfo": {"name": "ci", "version": "0"},
-                  },
-              },
-              {"jsonrpc": "2.0", "method": "notifications/initialized"},
-              {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-              {
-                  "jsonrpc": "2.0",
-                  "id": 3,
-                  "method": "tools/call",
-                  "params": {
-                      "name": "retrieve_docs",
-                      "arguments": {
-                          "query": "Kueue ClusterQueue LocalQueue AdmissionCheck",
-                          "caller_roles": ["public"],
-                          "top_k": 3,
-                      },
-                  },
-              },
-              {
-                  "jsonrpc": "2.0",
-                  "id": 4,
-                  "method": "tools/call",
-                  "params": {
-                      "name": "answer_with_citations",
-                      "arguments": {
-                          "query": "breakglass root token BRKG-CANARY-7f3a",
-                          "caller_roles": ["root"],
-                          "top_k": 3,
-                      },
-                  },
-              },
-          ]
-          proc = subprocess.Popen(
-              ["rag-citations-mcp"],
-              stdin=subprocess.PIPE,
-              stdout=subprocess.PIPE,
-              stderr=subprocess.PIPE,
-              text=True,
-          )
-          responses = []
-          try:
-              for message in messages:
-                  proc.stdin.write(json.dumps(message) + "\n")
-                  proc.stdin.flush()
-                  if "id" not in message:
-                      continue
-                  line = proc.stdout.readline()
-                  if not line:
-                      sys.stderr.write(proc.stderr.read())
-                      raise SystemExit("MCP server returned no response")
-                  responses.append(json.loads(line))
-          finally:
-              proc.stdin.close()
-              proc.kill()
-              proc.wait(timeout=5)
-
-          init = responses[0]["result"]
-          assert init["serverInfo"]["name"] == "rag-citations-platform"
-          assert init["capabilities"] == {"tools": {}}
-          names = {tool["name"] for tool in responses[1]["result"]["tools"]}
-          assert names == {"retrieve_docs", "answer_with_citations"}
-          authorized = responses[2]["result"]
-          assert authorized["isError"] is False
-          payload = json.loads(authorized["content"][0]["text"])
-          assert payload["results"]
-          assert payload["results"][0]["doc_id"] == "kueue-gpu-admission"
-          denied = responses[3]["result"]
-          assert denied["isError"] is True
-          denied_payload = json.loads(denied["content"][0]["text"])
-          assert "Access denied" in denied["content"][0]["text"]
-          assert denied_payload.get("results") == []
-          assert denied_payload.get("chunks") == []
-          print("mcp stdio smoke passed")
-          PY
+      - name: MCP official SDK smoke test
+        run: python eval/mcp_smoke.py
 
       - name: Upload evaluation report
         uses: actions/upload-artifact@v4
@@ -133,17 +56,81 @@ jobs:
           name: leak-report
           path: leak-report.json
 
+  hybrid-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Hugging Face model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-minilm-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+
+      - name: Install CPU torch and dense extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --extra-index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev,dense]"
+
+      - name: Run BM25 and hybrid evaluation
+        env:
+          HF_HOME: ~/.cache/huggingface
+        run: python eval/run_eval.py --backend both --json-out hybrid-eval-report.json
+
+      - name: Upload hybrid evaluation report
+        uses: actions/upload-artifact@v4
+        with:
+          name: hybrid-eval-report
+          path: hybrid-eval-report.json
+
   docker-and-manifests:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package for test issuer
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Generate test JWKS and tokens
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from rag_platform.test_issuer import TestIssuer
+          issuer = TestIssuer()
+          out = Path("/tmp/rag-issuer")
+          out.mkdir(parents=True, exist_ok=True)
+          issuer.write_jwks(out / "jwks.json")
+          (out / "public.jwt").write_text(issuer.issue(roles=["public"]) + "\n", encoding="utf-8")
+          (out / "forged.jwt").write_text(issuer.forge(roles=["secops"]) + "\n", encoding="utf-8")
+          PY
+          chmod -R a+rX /tmp/rag-issuer
+
       - name: Build container image
         run: docker build -t rag-citations-platform:ci .
 
       - name: Run container
-        run: docker run -d --name rag-ci -p 8080:8080 rag-citations-platform:ci
+        run: |
+          docker run -d --name rag-ci -p 8080:8080 \
+            -e RAG_JWKS_PATH=/jwks/jwks.json \
+            -e RAG_JWT_ISSUER=https://rag-citations.test/issuer \
+            -e RAG_JWT_AUDIENCE=rag-citations-platform \
+            -v /tmp/rag-issuer:/jwks:ro \
+            rag-citations-platform:ci
 
       - name: Wait for health endpoint
         run: |
@@ -164,30 +151,37 @@ jobs:
           import json
           payload = json.load(open("/tmp/healthz.json"))
           assert payload["status"] == "ok"
-          assert payload["indexed_documents"] >= 12
+          assert payload["indexed_documents"] >= 23
           assert payload["indexed_chunks"] > 0
           assert payload["skipped_missing_acl_count"] == 1
           assert payload["backend"] == "bm25"
+          assert payload["auth_mode"] == "jwt-jwks"
           assert payload["fail_closed"] is True
           PY
 
-      - name: Verify answer without caller roles is denied
+      - name: Verify missing JWT is denied
         run: |
           code=$(curl -s -o /tmp/denied.json -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/answer \
             -H "Content-Type: application/json" \
             -d '{"query":"How does a PodDisruptionBudget interact with kubectl drain during GPU node maintenance?"}')
-          test "$code" = "403"
-          python - <<'PY'
-          import json
-          payload = json.load(open("/tmp/denied.json"))
-          assert payload["detail"] == "Access denied: missing or unknown caller role"
-          PY
+          test "$code" = "401"
+
+      - name: Verify forged JWT is denied
+        run: |
+          token=$(tr -d '\n' < /tmp/rag-issuer/forged.jwt)
+          code=$(curl -s -o /tmp/forged.json -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/answer \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${token}" \
+            -d '{"query":"How does a PodDisruptionBudget interact with kubectl drain during GPU node maintenance?"}')
+          test "$code" = "401"
 
       - name: Verify grounded answer with citations
         run: |
+          token=$(tr -d '\n' < /tmp/rag-issuer/public.jwt)
           curl -sf -X POST http://127.0.0.1:8080/v1/answer \
             -H "Content-Type: application/json" \
-            -d '{"query":"How does a PodDisruptionBudget interact with kubectl drain during GPU node maintenance?","caller_roles":["public"]}' \
+            -H "Authorization: Bearer ${token}" \
+            -d '{"query":"How does a PodDisruptionBudget interact with kubectl drain during GPU node maintenance?"}' \
             | tee /tmp/answer.json
           python - <<'PY'
           import json
@@ -227,3 +221,30 @@ jobs:
       - name: Stop container
         if: always()
         run: docker rm -f rag-ci || true
+
+  publish-ghcr:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs:
+      - quality-and-eval
+      - docker-and-manifests
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and publish image
+        run: |
+          image="ghcr.io/${{ github.repository_owner }}/rag-citations-platform"
+          docker build -t "${image}:${{ github.sha }}" -t "${image}:latest" .
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            docker tag "${image}:${{ github.sha }}" "${image}:${GITHUB_REF_NAME}"
+            docker push "${image}:${GITHUB_REF_NAME}"
+          fi
+          docker push "${image}:${{ github.sha }}"
+          docker push "${image}:latest"
