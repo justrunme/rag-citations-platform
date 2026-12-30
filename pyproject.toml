@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rag-platform"
 version = "0.1.0"
-description = "Local RAG retrieval service with access-boundary enforcement and grounded citations"
+description = "Permission-aware fail-closed RAG retrieval service with grounded citations and MCP tools"
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.9"
@@ -26,6 +26,9 @@ dense = [
   "sentence-transformers>=2.2.2,<4.0.0",
   "numpy>=1.24.0,<3.0.0",
 ]
+
+[project.scripts]
+rag-citations-mcp = "rag_platform.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

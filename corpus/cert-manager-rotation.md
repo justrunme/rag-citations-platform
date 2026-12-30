@@ -5,6 +5,7 @@ source_url: https://docs.platform.example/security/cert-manager-rotation
 updated_at: "2026-03-04"
 owner: security-platform
 access: public
+acl: ["public"]
 ---
 
 # cert-manager certificate rotation with ClusterIssuer

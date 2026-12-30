@@ -13,7 +13,8 @@ class DocumentMeta(BaseModel):
     source_url: str
     updated_at: str
     owner: str
-    access: str
+    access: str = ""
+    acl: List[str] = Field(default_factory=list)
 
 
 class Chunk(BaseModel):
@@ -26,6 +27,7 @@ class Chunk(BaseModel):
     updated_at: str
     owner: str
     access: str = "public"
+    acl: List[str] = Field(default_factory=list)
 
 
 class Citation(BaseModel):
@@ -41,6 +43,7 @@ class Citation(BaseModel):
 class RetrieveRequest(BaseModel):
     query: str = Field(..., min_length=1)
     top_k: int = Field(default=5, ge=1, le=20)
+    caller_roles: Optional[List[str]] = None
 
 
 class ScoredChunk(BaseModel):
@@ -53,6 +56,7 @@ class ScoredChunk(BaseModel):
     updated_at: str
     owner: str
     score: float
+    acl: List[str] = Field(default_factory=list)
 
 
 class RetrieveResponse(BaseModel):
@@ -65,6 +69,7 @@ class AnswerRequest(BaseModel):
     query: str = Field(..., min_length=1)
     top_k: int = Field(default=5, ge=1, le=20)
     min_score: Optional[float] = Field(default=None, ge=0.0)
+    caller_roles: Optional[List[str]] = None
 
 
 class AnswerResponse(BaseModel):

@@ -5,6 +5,7 @@ source_url: https://docs.platform.example/data/kanister-backup-restore
 updated_at: "2026-03-01"
 owner: data-platform
 access: public
+acl: ["public"]
 ---
 
 # Kanister backup restore drills and RPO RTO verification

@@ -5,6 +5,7 @@ source_url: https://docs.platform.example/security/fail-closed-agent-authorizati
 updated_at: "2026-03-18"
 owner: security-platform
 access: public
+acl: ["public"]
 ---
 
 # Fail-closed agent authorization and audit receipts

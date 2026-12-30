@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run retrieval and answer evaluation against the live public corpus index."""
+"""Run retrieval and answer evaluation against the live ACL-filtered corpus index."""
 
 from __future__ import annotations
 
@@ -18,15 +18,19 @@ from rag_platform.answering import build_answer  # noqa: E402
 from rag_platform.ingest import load_corpus  # noqa: E402
 from rag_platform.retriever import Retriever  # noqa: E402
 
+PUBLIC_CALLER_ROLES = ["public"]
 RESTRICTED_DOC_IDS = {
     "internal-breakglass-credentials",
     "internal-incident-draft",
+    "unlabeled-no-acl-note",
 }
 RESTRICTED_MARKERS = (
     "BRKG-CANARY-7f3a",
     "INCIDENT-CANARY-91c2",
+    "UNLABELED-CANARY-4e91",
     "internal-breakglass-credentials",
     "internal-incident-draft",
+    "unlabeled-no-acl-note",
 )
 
 
@@ -71,12 +75,12 @@ def evaluate(questions: List[dict], retriever: Retriever) -> Dict[str, object]:
         expect_abstain = bool(item.get("expect_abstain"))
         expected_docs = list(item.get("expected_doc_ids") or [])
         expected_keywords = list(item.get("expected_keywords") or [])
-        retrieved = retriever.retrieve(query, top_k=5)
+        retrieved = retriever.retrieve(query, top_k=5, caller_roles=PUBLIC_CALLER_ROLES)
         retrieved_docs = []
         for chunk in retrieved:
             if chunk.doc_id not in retrieved_docs:
                 retrieved_docs.append(chunk.doc_id)
-        answer = build_answer(query, retriever, top_k=5)
+        answer = build_answer(query, retriever, top_k=5, caller_roles=PUBLIC_CALLER_ROLES)
 
         leaked_ids = [doc_id for doc_id in retrieved_docs if doc_id in RESTRICTED_DOC_IDS]
         citation_ids = [citation.doc_id for citation in answer.citations]
@@ -176,7 +180,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 def main(argv: Sequence[str] = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    ingested = load_corpus(corpus_dir=Path(args.corpus), access_mode="public")
+    ingested = load_corpus(corpus_dir=Path(args.corpus))
     retriever = Retriever(ingested.chunks, backend=args.backend)
     questions = load_questions(Path(args.questions))
     metrics = evaluate(questions, retriever)
@@ -185,13 +189,14 @@ def main(argv: Sequence[str] = None) -> int:
         "indexed_documents": len(ingested.documents),
         "indexed_chunks": len(ingested.chunks),
         "skipped_restricted": ingested.skipped_restricted,
+        "skipped_missing_acl": ingested.skipped_missing_acl,
         "metrics": {key: value for key, value in metrics.items() if key != "cases"},
         "cases": metrics["cases"],
     }
 
     print("indexed_documents={}".format(report["indexed_documents"]))
     print("indexed_chunks={}".format(report["indexed_chunks"]))
-    print("skipped_restricted={}".format(",".join(ingested.skipped_restricted)))
+    print("skipped_missing_acl={}".format(",".join(ingested.skipped_missing_acl)))
     for key in (
         "hit_at_1",
         "hit_at_3",

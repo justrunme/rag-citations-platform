@@ -5,6 +5,7 @@ source_url: https://docs.platform.example/batch/kueue-gpu-admission
 updated_at: "2026-01-28"
 owner: ml-platform
 access: public
+acl: ["public"]
 ---
 
 # Kueue GPU admission with ClusterQueue and LocalQueue

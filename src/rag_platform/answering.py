@@ -7,6 +7,7 @@ import re
 from typing import List, Optional, Sequence, Tuple
 
 from rag_platform.models import AnswerResponse, Citation, ScoredChunk
+from rag_platform.policy import is_doc_allowed, require_caller, sanitize_chunk_text
 from rag_platform.retriever import Retriever, tokenize
 
 SENTENCE_RE = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -26,8 +27,9 @@ def default_min_score() -> float:
 
 
 def _clean_excerpt(text: str) -> str:
+    sanitized = sanitize_chunk_text(text)
     lines = []
-    for line in text.splitlines():
+    for line in sanitized.splitlines():
         stripped = line.strip()
         if stripped.startswith("#"):
             continue
@@ -47,7 +49,7 @@ def _sentences(text: str) -> List[str]:
 
 def _overlap_count(query: str, text: str) -> int:
     query_terms = set(tokenize(query))
-    text_terms = set(tokenize(text))
+    text_terms = set(tokenize(sanitize_chunk_text(text)))
     return len(query_terms & text_terms)
 
 
@@ -62,6 +64,7 @@ def select_excerpt(query: str, chunk: ScoredChunk, max_sentences: int = 2) -> st
     if not chosen:
         chosen = _sentences(chunk.text)[:1]
     excerpt = " ".join(chosen).strip()
+    excerpt = sanitize_chunk_text(excerpt)
     if len(excerpt) > 420:
         excerpt = excerpt[:417].rstrip() + "..."
     return excerpt
@@ -86,14 +89,19 @@ def build_answer(
     top_k: int = 5,
     min_score: Optional[float] = None,
     max_citations: int = 3,
+    caller_roles: Optional[Sequence[str]] = None,
 ) -> AnswerResponse:
+    normalized_roles = require_caller(caller_roles)
     threshold = default_min_score() if min_score is None else float(min_score)
-    results = retriever.retrieve(query, top_k=top_k)
+    results = retriever.retrieve(query, top_k=top_k, caller_roles=normalized_roles)
     top_score = results[0].score if results else 0.0
     backend = retriever.backend
 
     eligible: List[ScoredChunk] = []
     for item in results:
+        # Defense in depth: drop any chunk that fails ACL before citation assembly.
+        if not is_doc_allowed(item.acl, normalized_roles):
+            continue
         if item.score < threshold:
             continue
         overlap = _overlap_count(query, " ".join([item.title, item.section, item.text]))
@@ -115,9 +123,13 @@ def build_answer(
     chosen = _distinct_chunks(eligible, limit=max_citations)
     citations: List[Citation] = []
     sentences: List[str] = []
-    for index, item in enumerate(chosen, start=1):
-        marker = "[{}]".format(index)
+    for item in chosen:
+        if not is_doc_allowed(item.acl, normalized_roles):
+            continue
         excerpt = select_excerpt(query, item)
+        if not excerpt or _overlap_count(query, excerpt) < 1:
+            continue
+        marker = "[{}]".format(len(citations) + 1)
         citations.append(
             Citation(
                 marker=marker,
@@ -131,7 +143,18 @@ def build_answer(
         )
         sentences.append("{} {}".format(excerpt, marker))
 
-    answer = " ".join(sentences)
+    if not citations:
+        return AnswerResponse(
+            query=query,
+            answer=ABSTAIN_MESSAGE,
+            grounded=False,
+            citations=[],
+            abstained=True,
+            backend=backend,
+            top_score=round(float(top_score), 6),
+        )
+
+    answer = sanitize_chunk_text(" ".join(sentences))
     return AnswerResponse(
         query=query,
         answer=answer,

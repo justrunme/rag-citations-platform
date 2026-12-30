@@ -5,6 +5,7 @@ source_url: https://docs.platform.example/sre/slo-multi-window-burn-rate
 updated_at: "2026-01-15"
 owner: platform-sre
 access: public
+acl: ["public"]
 ---
 
 # SLO multi-window burn rate alerts

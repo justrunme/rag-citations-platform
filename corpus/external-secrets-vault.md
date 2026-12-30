@@ -5,6 +5,7 @@ source_url: https://docs.platform.example/security/external-secrets-vault
 updated_at: "2026-02-19"
 owner: security-platform
 access: public
+acl: ["public"]
 ---
 
 # External Secrets Operator sync from Vault KV v2

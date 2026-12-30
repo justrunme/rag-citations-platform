@@ -5,6 +5,7 @@ source_url: https://docs.platform.example/internal/breakglass-credentials
 updated_at: "2026-03-20"
 owner: security-platform
 access: internal
+acl: ["secops"]
 ---
 
 # Internal breakglass credential handling

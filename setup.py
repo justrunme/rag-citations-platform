@@ -12,4 +12,9 @@ setup(
         "pydantic>=2.5.0,<3.0.0",
         "pyyaml>=6.0.1,<7.0.0",
     ],
+    entry_points={
+        "console_scripts": [
+            "rag-citations-mcp=rag_platform.mcp_server:main",
+        ]
+    },
 )

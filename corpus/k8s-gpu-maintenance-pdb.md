@@ -5,6 +5,7 @@ source_url: https://docs.platform.example/cluster/k8s-gpu-maintenance-pdb
 updated_at: "2026-02-11"
 owner: platform-sre
 access: public
+acl: ["public"]
 ---
 
 # Kubernetes GPU node maintenance with PodDisruptionBudget
