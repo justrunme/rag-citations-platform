@@ -4,16 +4,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     RAG_CORPUS_DIR=/app/corpus \
     RAG_BACKEND=bm25 \
+    RAG_JWT_ISSUER=https://rag-citations.test/issuer \
+    RAG_JWT_AUDIENCE=rag-citations-platform \
     PORT=8080
 
 WORKDIR /app
 
 RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser
 
-COPY requirements.txt pyproject.toml setup.py README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
-RUN pip install --no-cache-dir -r requirements.txt \
-    && pip install --no-cache-dir .
+RUN pip install --no-cache-dir .
 
 COPY corpus ./corpus
 

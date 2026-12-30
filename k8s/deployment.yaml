@@ -35,6 +35,12 @@ spec:
               value: /app/corpus
             - name: RAG_MIN_SCORE
               value: "8.0"
+            - name: RAG_JWKS_PATH
+              value: /etc/rag/jwks.json
+            - name: RAG_JWT_ISSUER
+              value: https://rag-citations.test/issuer
+            - name: RAG_JWT_AUDIENCE
+              value: rag-citations-platform
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -69,6 +75,12 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: jwks
+              mountPath: /etc/rag
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir: {}
+        - name: jwks
+          configMap:
+            name: rag-citations-jwks

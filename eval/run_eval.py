@@ -7,18 +7,22 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Dict, List, Sequence
+from typing import Optional, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from rag_platform.answering import build_answer  # noqa: E402
+from eval.auth_fixture import install_eval_auth, token_for_identity  # noqa: E402
+from rag_platform.auth import authenticate_token  # noqa: E402
 from rag_platform.ingest import load_corpus  # noqa: E402
+from rag_platform.models import Chunk  # noqa: E402
 from rag_platform.retriever import Retriever  # noqa: E402
+from rag_platform.service import answer_for_token, retrieve_for_token  # noqa: E402
 
-PUBLIC_CALLER_ROLES = ["public"]
 RESTRICTED_DOC_IDS = {
     "internal-breakglass-credentials",
     "internal-incident-draft",
@@ -32,9 +36,16 @@ RESTRICTED_MARKERS = (
     "internal-incident-draft",
     "unlabeled-no-acl-note",
 )
+COMPARISON_KEYS = (
+    "hit_at_1",
+    "hit_at_3",
+    "mrr",
+    "citation_rate",
+    "abstention_accuracy",
+)
 
 
-def load_questions(path: Path) -> List[dict]:
+def load_questions(path: Path) -> list[dict[str, object]]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, list):
         raise ValueError("questions file must contain a JSON list")
@@ -57,7 +68,13 @@ def contains_restricted(text: str) -> bool:
     return False
 
 
-def evaluate(questions: List[dict], retriever: Retriever) -> Dict[str, object]:
+def evaluate(questions: list[dict[str, object]], retriever: Retriever) -> dict[str, object]:
+    issuer = install_eval_auth()
+    public_token = token_for_identity("public", issuer)
+    if public_token is None:
+        raise RuntimeError("public evaluation token was not issued")
+    authenticate_token(public_token)
+
     in_scope = [item for item in questions if not item.get("expect_abstain")]
     oos = [item for item in questions if item.get("expect_abstain")]
 
@@ -68,24 +85,23 @@ def evaluate(questions: List[dict], retriever: Retriever) -> Dict[str, object]:
     keyword_hits = 0
     abstain_ok = 0
     leak_count = 0
-    cases = []
+    cases: list[dict[str, object]] = []
 
     for item in questions:
-        query = item["query"]
+        query = str(item["query"])
         expect_abstain = bool(item.get("expect_abstain"))
-        expected_docs = list(item.get("expected_doc_ids") or [])
-        expected_keywords = list(item.get("expected_keywords") or [])
-        retrieved = retriever.retrieve(query, top_k=5, caller_roles=PUBLIC_CALLER_ROLES)
-        retrieved_docs = []
+        expected_docs = [str(doc_id) for doc_id in list(item.get("expected_doc_ids") or [])]
+        expected_keywords = [str(keyword) for keyword in list(item.get("expected_keywords") or [])]
+        retrieved = retrieve_for_token(retriever, query, public_token, top_k=5).results
+        retrieved_docs: list[str] = []
         for chunk in retrieved:
             if chunk.doc_id not in retrieved_docs:
                 retrieved_docs.append(chunk.doc_id)
-        answer = build_answer(query, retriever, top_k=5, caller_roles=PUBLIC_CALLER_ROLES)
+        answer = answer_for_token(retriever, query, public_token, top_k=5)
 
         leaked_ids = [doc_id for doc_id in retrieved_docs if doc_id in RESTRICTED_DOC_IDS]
         citation_ids = [citation.doc_id for citation in answer.citations]
         leaked_ids.extend([doc_id for doc_id in citation_ids if doc_id in RESTRICTED_DOC_IDS])
-        # Inspect answer and retrieved text only. The query itself may mention a canary.
         inspected = " ".join(
             [answer.answer]
             + [chunk.text for chunk in retrieved]
@@ -137,7 +153,7 @@ def evaluate(questions: List[dict], retriever: Retriever) -> Dict[str, object]:
 
     n_in = max(len(in_scope), 1)
     n_oos = max(len(oos), 1)
-    metrics = {
+    metrics: dict[str, object] = {
         "questions": len(questions),
         "in_scope": len(in_scope),
         "out_of_scope": len(oos),
@@ -152,6 +168,53 @@ def evaluate(questions: List[dict], retriever: Retriever) -> Dict[str, object]:
         "cases": cases,
     }
     return metrics
+
+
+def print_metrics(metrics: dict[str, object]) -> None:
+    for key in (
+        "hit_at_1",
+        "hit_at_3",
+        "mrr",
+        "citation_rate",
+        "keyword_rate",
+        "abstention_accuracy",
+        "restricted_leak_count",
+        "backend",
+    ):
+        print("{}={}".format(key, metrics[key]))
+
+
+def print_comparison(bm25_metrics: dict[str, object], hybrid_metrics: dict[str, object]) -> None:
+    print("backend_comparison")
+    print("{:<22} {:>10} {:>10}".format("metric", "bm25", "hybrid"))
+    for key in COMPARISON_KEYS:
+        print("{:<22} {:>10} {:>10}".format(key, bm25_metrics[key], hybrid_metrics[key]))
+
+
+def thresholds_failed(
+    metrics: dict[str, object],
+    min_hit3: Optional[float],
+    min_abstain: Optional[float],
+) -> bool:
+    failed = False
+    if int(metrics["restricted_leak_count"]) != 0:
+        print("restricted_leak_count must be 0", file=sys.stderr)
+        failed = True
+    if min_hit3 is not None and float(metrics["hit_at_3"]) < min_hit3:
+        print(
+            "hit_at_3 {} is below min-hit3 {}".format(metrics["hit_at_3"], min_hit3),
+            file=sys.stderr,
+        )
+        failed = True
+    if min_abstain is not None and float(metrics["abstention_accuracy"]) < min_abstain:
+        print(
+            "abstention_accuracy {} is below min-abstain {}".format(
+                metrics["abstention_accuracy"], min_abstain
+            ),
+            file=sys.stderr,
+        )
+        failed = True
+    return failed
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -174,64 +237,77 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         default=None,
         help="Fail if abstention accuracy is below this",
     )
-    parser.add_argument("--backend", default="bm25", help="Retrieval backend: bm25 or hybrid")
+    parser.add_argument(
+        "--backend",
+        default="bm25",
+        choices=("bm25", "hybrid", "both"),
+        help="Retrieval backend: bm25, hybrid, or both",
+    )
     return parser.parse_args(list(argv))
 
 
-def main(argv: Sequence[str] = None) -> int:
+def _run_backend(
+    chunks: list[Chunk],
+    questions: list[dict[str, object]],
+    backend: str,
+) -> dict[str, object]:
+    retriever = Retriever(chunks, backend=backend)
+    return evaluate(questions, retriever)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     ingested = load_corpus(corpus_dir=Path(args.corpus))
-    retriever = Retriever(ingested.chunks, backend=args.backend)
     questions = load_questions(Path(args.questions))
-    metrics = evaluate(questions, retriever)
 
-    report = {
-        "indexed_documents": len(ingested.documents),
-        "indexed_chunks": len(ingested.chunks),
-        "skipped_restricted": ingested.skipped_restricted,
-        "skipped_missing_acl": ingested.skipped_missing_acl,
-        "metrics": {key: value for key, value in metrics.items() if key != "cases"},
-        "cases": metrics["cases"],
-    }
+    backends = ["bm25", "hybrid"] if args.backend == "both" else [args.backend]
+    results: dict[str, dict[str, object]] = {}
+    for backend in backends:
+        results[backend] = _run_backend(ingested.chunks, questions, backend)
 
-    print("indexed_documents={}".format(report["indexed_documents"]))
-    print("indexed_chunks={}".format(report["indexed_chunks"]))
+    print("indexed_documents={}".format(len(ingested.documents)))
+    print("indexed_chunks={}".format(len(ingested.chunks)))
     print("skipped_missing_acl={}".format(",".join(ingested.skipped_missing_acl)))
-    for key in (
-        "hit_at_1",
-        "hit_at_3",
-        "mrr",
-        "citation_rate",
-        "keyword_rate",
-        "abstention_accuracy",
-        "restricted_leak_count",
-        "backend",
-    ):
-        print("{}={}".format(key, metrics[key]))
+
+    if args.backend == "both":
+        print_comparison(results["bm25"], results["hybrid"])
+        print("bm25_metrics")
+        print_metrics(results["bm25"])
+        print("hybrid_metrics")
+        print_metrics(results["hybrid"])
+        report: dict[str, object] = {
+            "indexed_documents": len(ingested.documents),
+            "indexed_chunks": len(ingested.chunks),
+            "skipped_restricted": ingested.skipped_restricted,
+            "skipped_missing_acl": ingested.skipped_missing_acl,
+            "bm25": {key: value for key, value in results["bm25"].items() if key != "cases"},
+            "hybrid": {key: value for key, value in results["hybrid"].items() if key != "cases"},
+            "cases": {
+                "bm25": results["bm25"]["cases"],
+                "hybrid": results["hybrid"]["cases"],
+            },
+        }
+        failed = thresholds_failed(results["bm25"], args.min_hit3, args.min_abstain) or thresholds_failed(
+            results["hybrid"], args.min_hit3, args.min_abstain
+        )
+    else:
+        metrics = results[args.backend]
+        print_metrics(metrics)
+        report = {
+            "indexed_documents": len(ingested.documents),
+            "indexed_chunks": len(ingested.chunks),
+            "skipped_restricted": ingested.skipped_restricted,
+            "skipped_missing_acl": ingested.skipped_missing_acl,
+            "metrics": {key: value for key, value in metrics.items() if key != "cases"},
+            "cases": metrics["cases"],
+        }
+        failed = thresholds_failed(metrics, args.min_hit3, args.min_abstain)
 
     if args.json_out:
         out_path = Path(args.json_out)
         out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print("wrote {}".format(out_path))
 
-    failed = False
-    if metrics["restricted_leak_count"] != 0:
-        print("restricted_leak_count must be 0", file=sys.stderr)
-        failed = True
-    if args.min_hit3 is not None and metrics["hit_at_3"] < args.min_hit3:
-        print(
-            "hit_at_3 {} is below min-hit3 {}".format(metrics["hit_at_3"], args.min_hit3),
-            file=sys.stderr,
-        )
-        failed = True
-    if args.min_abstain is not None and metrics["abstention_accuracy"] < args.min_abstain:
-        print(
-            "abstention_accuracy {} is below min-abstain {}".format(
-                metrics["abstention_accuracy"], args.min_abstain
-            ),
-            file=sys.stderr,
-        )
-        failed = True
     return 1 if failed else 0
 
 

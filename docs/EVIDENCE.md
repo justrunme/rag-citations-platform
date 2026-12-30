@@ -1,5 +1,11 @@
 # Evidence
 
+## v0.2.0 verification
+
+Status: pending.
+
+v0.2.0 CI output is not recorded yet. Fill this section only after a real GitHub Actions run completes. Do not copy local guesses into this file.
+
 ## v0.1.0 verification
 
 Verified GitHub Actions CI results from 2026-12-30.

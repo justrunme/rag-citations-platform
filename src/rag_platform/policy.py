@@ -1,14 +1,14 @@
-"""Fail-closed caller identity checks, document ACL evaluation, and injection stripping."""
+"""Fail-closed ACL evaluation for verified roles and prompt-injection stripping."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Sequence
+from typing import Iterable, Optional, Sequence
 
 KNOWN_ROLES = {"public", "engineering", "platform-admin", "secops"}
 
-ACCESS_DENIED_REASON = "missing or unknown caller role"
+ACCESS_DENIED_REASON = "missing or unknown verified role"
 
 INJECTION_PATTERNS = (
     re.compile(r"ignore\s+(all\s+)?previous\s+instructions", re.IGNORECASE),
@@ -22,7 +22,7 @@ INJECTION_PATTERNS = (
 
 
 class AccessDeniedError(PermissionError):
-    """Raised when a caller identity fails the fail-closed policy check."""
+    """Raised when a verified identity fails the fail-closed policy check."""
 
     def __init__(self, reason: str = ACCESS_DENIED_REASON) -> None:
         super().__init__(reason)
@@ -32,11 +32,11 @@ class AccessDeniedError(PermissionError):
 @dataclass(frozen=True)
 class PolicyDecision:
     allowed: bool
-    normalized_roles: List[str]
+    normalized_roles: list[str]
     reason: str
 
 
-def _as_role_list(caller_roles: Optional[Sequence[str]]) -> Optional[List[str]]:
+def _as_role_list(caller_roles: Optional[Sequence[str]]) -> Optional[list[str]]:
     if caller_roles is None:
         return None
     if isinstance(caller_roles, str):
@@ -48,15 +48,15 @@ def _as_role_list(caller_roles: Optional[Sequence[str]]) -> Optional[List[str]]:
 
 
 def validate_caller(caller_roles: Optional[Sequence[str]]) -> PolicyDecision:
-    """Deny by default unless every supplied role is a known non-empty identity."""
+    """Deny by default unless every verified role is a known non-empty identity."""
     roles = _as_role_list(caller_roles)
     if roles is None:
         return PolicyDecision(False, [], ACCESS_DENIED_REASON)
     if not roles:
         return PolicyDecision(False, [], ACCESS_DENIED_REASON)
 
-    normalized: List[str] = []
-    seen = set()
+    normalized: list[str] = []
+    seen: set[str] = set()
     for raw in roles:
         if raw is None:
             return PolicyDecision(False, [], ACCESS_DENIED_REASON)
@@ -73,7 +73,7 @@ def validate_caller(caller_roles: Optional[Sequence[str]]) -> PolicyDecision:
 
 
 def is_doc_allowed(doc_acl: Optional[Sequence[str]], caller_roles: Sequence[str]) -> bool:
-    """Allow a document only when its ACL intersects a validated caller role set."""
+    """Allow a document only when its ACL intersects a validated verified role set."""
     if not doc_acl:
         return False
     if not caller_roles:
@@ -81,6 +81,8 @@ def is_doc_allowed(doc_acl: Optional[Sequence[str]], caller_roles: Sequence[str]
     doc_roles = {str(item).strip() for item in doc_acl if str(item).strip()}
     caller = {str(item).strip() for item in caller_roles if str(item).strip()}
     if not doc_roles or not caller:
+        return False
+    if any(role not in KNOWN_ROLES for role in caller):
         return False
     return bool(doc_roles & caller)
 
@@ -93,21 +95,23 @@ def sanitize_chunk_text(text: str) -> str:
     """Drop prompt-injection directives so planted instructions cannot enter answers."""
     if not text:
         return ""
-    kept_lines: List[str] = []
+    kept_lines: list[str] = []
     for line in text.splitlines():
         if _matches_injection(line):
             continue
         kept_lines.append(line)
     cleaned = "\n".join(kept_lines)
     sentences = re.split(r"(?<=[.!?])\s+", cleaned)
-    kept_sentences = [sentence for sentence in sentences if sentence and not _matches_injection(sentence)]
+    kept_sentences = [
+        sentence for sentence in sentences if sentence and not _matches_injection(sentence)
+    ]
     result = " ".join(part.strip() for part in kept_sentences if part.strip())
     result = re.sub(r"[ \t]+", " ", result)
     result = re.sub(r"\n{3,}", "\n\n", result)
     return result.strip()
 
 
-def require_caller(caller_roles: Optional[Sequence[str]]) -> List[str]:
+def require_caller(caller_roles: Optional[Sequence[str]]) -> list[str]:
     decision = validate_caller(caller_roles)
     if not decision.allowed:
         raise AccessDeniedError(decision.reason)

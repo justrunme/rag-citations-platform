@@ -3,50 +3,31 @@
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Dict, List, Optional, Sequence
+from typing import Optional
 
 from fastapi import FastAPI, Header, HTTPException
 
-from rag_platform.answering import build_answer
+from rag_platform.auth import AuthError, parse_bearer_header
 from rag_platform.ingest import default_corpus_dir, load_corpus
 from rag_platform.models import AnswerRequest, AnswerResponse, RetrieveRequest, RetrieveResponse
-from rag_platform.policy import AccessDeniedError, validate_caller
 from rag_platform.retriever import Retriever
+from rag_platform.service import answer_for_token, authenticate_request_header, retrieve_for_token
 
-STATE: Dict[str, object] = {}
-
-ACCESS_DENIED_DETAIL = "Access denied: missing or unknown caller role"
+STATE: dict[str, object] = {}
 
 
 def _backend_name() -> str:
     return os.environ.get("RAG_BACKEND", "bm25")
 
 
-def parse_roles_header(header_value: Optional[str]) -> Optional[List[str]]:
-    if header_value is None:
-        return None
-    parts = [part.strip() for part in header_value.split(",")]
-    roles = [part for part in parts if part]
-    if not roles and header_value.strip() == "":
-        return []
-    return roles
-
-
-def resolve_caller_roles(
-    body_roles: Optional[Sequence[str]],
-    header_value: Optional[str],
-) -> Optional[List[str]]:
-    if body_roles is not None:
-        return list(body_roles)
-    return parse_roles_header(header_value)
-
-
-def enforce_caller(caller_roles: Optional[Sequence[str]]) -> List[str]:
-    decision = validate_caller(caller_roles)
-    if not decision.allowed:
-        raise HTTPException(status_code=403, detail=ACCESS_DENIED_DETAIL)
-    return list(decision.normalized_roles)
+def _require_principal_token(authorization: Optional[str]) -> str:
+    try:
+        authenticate_request_header(authorization)
+        return parse_bearer_header(authorization)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
 def load_index() -> None:
@@ -74,30 +55,34 @@ def get_retriever() -> Retriever:
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     load_index()
     yield
 
 
 app = FastAPI(
     title="RAG citations platform",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
 
 @app.get("/healthz")
-def healthz() -> Dict[str, object]:
+def healthz() -> dict[str, object]:
     retriever = get_retriever()
     documents = STATE.get("documents") or []
     chunks = STATE.get("chunks") or []
     skipped_missing_acl = STATE.get("skipped_missing_acl") or []
+    indexed_documents = len(documents) if isinstance(documents, list) else 0
+    indexed_chunks = len(chunks) if isinstance(chunks, list) else 0
+    skipped_count = len(skipped_missing_acl) if isinstance(skipped_missing_acl, list) else 0
     return {
         "status": "ok",
-        "indexed_documents": len(documents),
-        "indexed_chunks": len(chunks),
-        "skipped_missing_acl_count": len(skipped_missing_acl),
+        "indexed_documents": indexed_documents,
+        "indexed_chunks": indexed_chunks,
+        "skipped_missing_acl_count": skipped_count,
         "backend": retriever.backend,
+        "auth_mode": "jwt-jwks",
         "fail_closed": True,
     }
 
@@ -105,38 +90,33 @@ def healthz() -> Dict[str, object]:
 @app.post("/v1/retrieve", response_model=RetrieveResponse)
 def retrieve(
     request: RetrieveRequest,
-    x_caller_roles: Optional[str] = Header(default=None, alias="X-Caller-Roles"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> RetrieveResponse:
     retriever = get_retriever()
-    caller_roles = enforce_caller(resolve_caller_roles(request.caller_roles, x_caller_roles))
+    token = _require_principal_token(authorization)
     try:
-        results = retriever.retrieve(
-            request.query,
-            top_k=request.top_k,
-            caller_roles=caller_roles,
-        )
-    except AccessDeniedError:
-        raise HTTPException(status_code=403, detail=ACCESS_DENIED_DETAIL)
-    return RetrieveResponse(query=request.query, backend=retriever.backend, results=results)
+        return retrieve_for_token(retriever, request.query, token, top_k=request.top_k)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
 @app.post("/v1/answer", response_model=AnswerResponse)
 def answer(
     request: AnswerRequest,
-    x_caller_roles: Optional[str] = Header(default=None, alias="X-Caller-Roles"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> AnswerResponse:
     retriever = get_retriever()
-    caller_roles = enforce_caller(resolve_caller_roles(request.caller_roles, x_caller_roles))
+    token = _require_principal_token(authorization)
     try:
-        return build_answer(
-            query=request.query,
-            retriever=retriever,
+        return answer_for_token(
+            retriever,
+            request.query,
+            token,
             top_k=request.top_k,
             min_score=request.min_score,
-            caller_roles=caller_roles,
         )
-    except AccessDeniedError:
-        raise HTTPException(status_code=403, detail=ACCESS_DENIED_DETAIL)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
 def reset_state_for_tests() -> None:

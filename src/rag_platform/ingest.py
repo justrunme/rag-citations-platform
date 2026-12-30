@@ -6,7 +6,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Iterable, Optional, Sequence, Union
 
 import yaml
 
@@ -18,7 +18,7 @@ REQUIRED_META_FIELDS = ("id", "title", "source_url", "updated_at", "owner")
 SKIP_FILENAMES = {"attribution.md"}
 PUBLIC_ACCESS = "public"
 
-MetaValue = Union[str, List[str]]
+MetaValue = Union[str, list[str]]
 
 
 class IngestError(ValueError):
@@ -27,11 +27,11 @@ class IngestError(ValueError):
 
 @dataclass
 class IngestResult:
-    documents: List[DocumentMeta]
-    chunks: List[Chunk]
-    skipped_restricted: List[str] = field(default_factory=list)
-    skipped_files: List[str] = field(default_factory=list)
-    skipped_missing_acl: List[str] = field(default_factory=list)
+    documents: list[DocumentMeta]
+    chunks: list[Chunk]
+    skipped_restricted: list[str] = field(default_factory=list)
+    skipped_files: list[str] = field(default_factory=list)
+    skipped_missing_acl: list[str] = field(default_factory=list)
 
 
 def default_corpus_dir() -> Path:
@@ -50,14 +50,14 @@ def default_corpus_dir() -> Path:
     return Path.cwd() / "corpus"
 
 
-def _normalize_acl(raw_acl: object) -> List[str]:
+def _normalize_acl(raw_acl: object) -> list[str]:
     if raw_acl is None:
         return []
     if isinstance(raw_acl, str):
         value = raw_acl.strip()
         return [value] if value else []
     if isinstance(raw_acl, (list, tuple)):
-        roles: List[str] = []
+        roles: list[str] = []
         for item in raw_acl:
             if item is None:
                 continue
@@ -68,14 +68,14 @@ def _normalize_acl(raw_acl: object) -> List[str]:
     return []
 
 
-def parse_frontmatter(raw: str) -> Tuple[Dict[str, MetaValue], str]:
+def parse_frontmatter(raw: str) -> tuple[dict[str, MetaValue], str]:
     match = FRONTMATTER_RE.match(raw)
     if not match:
         raise IngestError("document is missing YAML frontmatter delimited by ---")
     loaded = yaml.safe_load(match.group(1)) or {}
     if not isinstance(loaded, dict):
         raise IngestError("frontmatter must be a YAML mapping")
-    meta: Dict[str, MetaValue] = {}
+    meta: dict[str, MetaValue] = {}
     for key in REQUIRED_META_FIELDS:
         if key not in loaded or loaded[key] is None or str(loaded[key]).strip() == "":
             raise IngestError("frontmatter missing required field: {}".format(key))
@@ -90,10 +90,23 @@ def parse_frontmatter(raw: str) -> Tuple[Dict[str, MetaValue], str]:
     return meta, body
 
 
-def parse_markdown_file(path: Path) -> Tuple[DocumentMeta, str]:
+def parse_markdown_file(path: Path) -> tuple[DocumentMeta, str]:
     raw = path.read_text(encoding="utf-8")
     meta_map, body = parse_frontmatter(raw)
-    return DocumentMeta(**meta_map), body
+    acl_value = meta_map["acl"]
+    acl = list(acl_value) if isinstance(acl_value, list) else []
+    return (
+        DocumentMeta(
+            id=str(meta_map["id"]),
+            title=str(meta_map["title"]),
+            source_url=str(meta_map["source_url"]),
+            updated_at=str(meta_map["updated_at"]),
+            owner=str(meta_map["owner"]),
+            access=str(meta_map["access"]),
+            acl=acl,
+        ),
+        body,
+    )
 
 
 def is_public_document(meta: DocumentMeta) -> bool:
@@ -104,10 +117,10 @@ def document_has_acl(meta: DocumentMeta) -> bool:
     return bool(meta.acl)
 
 
-def _split_sections(body: str) -> List[Tuple[str, str]]:
-    sections: List[Tuple[str, str]] = []
+def _split_sections(body: str) -> list[tuple[str, str]]:
+    sections: list[tuple[str, str]] = []
     current_title = "Introduction"
-    current_lines: List[str] = []
+    current_lines: list[str] = []
 
     def flush() -> None:
         text = "\n".join(current_lines).strip()
@@ -126,7 +139,7 @@ def _split_sections(body: str) -> List[Tuple[str, str]]:
     return sections
 
 
-def split_text_windows(text: str, max_chars: int, overlap: int) -> List[str]:
+def split_text_windows(text: str, max_chars: int, overlap: int) -> list[str]:
     if max_chars <= 0:
         raise ValueError("max_chars must be positive")
     if overlap < 0:
@@ -139,7 +152,7 @@ def split_text_windows(text: str, max_chars: int, overlap: int) -> List[str]:
     if len(cleaned) <= max_chars:
         return [cleaned]
 
-    windows: List[str] = []
+    windows: list[str] = []
     start = 0
     length = len(cleaned)
     while start < length:
@@ -167,8 +180,8 @@ def chunk_document(
     body: str,
     max_chars: int = 1200,
     overlap: int = 150,
-) -> List[Chunk]:
-    chunks: List[Chunk] = []
+) -> list[Chunk]:
+    chunks: list[Chunk] = []
     sections = _split_sections(body)
     chunk_index = 0
     for section_title, section_text in sections:
@@ -210,17 +223,17 @@ def load_corpus(
     # documents with a non-empty ACL are indexed, and query-time policy filters them.
     _ = access_mode
     root = Path(corpus_dir) if corpus_dir is not None else default_corpus_dir()
-    documents: List[DocumentMeta] = []
-    chunks: List[Chunk] = []
-    skipped_restricted: List[str] = []
-    skipped_files: List[str] = []
-    skipped_missing_acl: List[str] = []
+    documents: list[DocumentMeta] = []
+    chunks: list[Chunk] = []
+    skipped_restricted: list[str] = []
+    skipped_files: list[str] = []
+    skipped_missing_acl: list[str] = []
 
     for path in iter_markdown_files(root):
         try:
             meta, body = parse_markdown_file(path)
         except IngestError as exc:
-            raise IngestError("{}: {}".format(path.name, exc))
+            raise IngestError("{}: {}".format(path.name, exc)) from exc
         if not document_has_acl(meta):
             skipped_missing_acl.append(meta.id)
             continue
@@ -237,5 +250,5 @@ def load_corpus(
     )
 
 
-def indexed_doc_ids(chunks: Sequence[Chunk]) -> List[str]:
+def indexed_doc_ids(chunks: Sequence[Chunk]) -> list[str]:
     return sorted({chunk.doc_id for chunk in chunks})

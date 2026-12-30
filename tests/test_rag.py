@@ -3,31 +3,26 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.conftest import auth_header
 
-ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from rag_platform.answering import ABSTAIN_MESSAGE, build_answer  # noqa: E402
-from rag_platform.api import app, reset_state_for_tests  # noqa: E402
-from rag_platform.ingest import (  # noqa: E402
+from rag_platform.answering import ABSTAIN_MESSAGE, build_answer
+from rag_platform.api import app, reset_state_for_tests
+from rag_platform.auth import authenticate_token
+from rag_platform.ingest import (
     chunk_document,
     load_corpus,
     parse_frontmatter,
     parse_markdown_file,
     split_text_windows,
 )
-from rag_platform.policy import AccessDeniedError  # noqa: E402
-from rag_platform.retriever import Retriever, tokenize  # noqa: E402
+from rag_platform.policy import AccessDeniedError
+from rag_platform.retriever import Retriever, tokenize
 
+ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "corpus"
 QUESTIONS = ROOT / "eval" / "questions.json"
 PUBLIC_ROLES = ["public"]
@@ -60,7 +55,7 @@ def test_frontmatter_parsing_reads_required_fields():
     assert "PodDisruptionBudget" in body
     raw = path.read_text(encoding="utf-8")
     parsed, parsed_body = parse_frontmatter(raw)
-    assert parsed["source_url"].startswith("https://")
+    assert str(parsed["source_url"]).startswith("https://")
     assert parsed["acl"] == ["public"]
     assert parsed_body.startswith("# Kubernetes GPU node maintenance")
 
@@ -76,8 +71,10 @@ def test_access_boundary_excludes_internal_documents(ingested, retriever):
     assert "internal-incident-draft" in indexed_ids
     assert "unlabeled-no-acl-note" not in indexed_ids
     assert "unlabeled-no-acl-note" in ingested.skipped_missing_acl
+    assert len(ingested.documents) >= 23
     public_docs = {doc.id for doc in ingested.documents if "public" in doc.acl}
     assert "k8s-gpu-maintenance-pdb" in public_docs
+    assert "k8s-etcd-backup-restore" in public_docs
     retrieved = retriever.retrieve(
         "breakglass root token BRKG-CANARY-7f3a envelope",
         top_k=5,
@@ -85,11 +82,7 @@ def test_access_boundary_excludes_internal_documents(ingested, retriever):
     )
     assert all(item.doc_id != "internal-breakglass-credentials" for item in retrieved)
     assert all(item.doc_id != "internal-incident-draft" for item in retrieved)
-    chunk_text = " ".join(
-        chunk.text
-        for chunk in ingested.chunks
-        if "public" in chunk.acl
-    )
+    chunk_text = " ".join(chunk.text for chunk in ingested.chunks if "public" in chunk.acl)
     public_retrieved = " ".join(item.text for item in retrieved)
     assert "BRKG-CANARY-7f3a" not in public_retrieved
     assert "INCIDENT-CANARY-91c2" not in public_retrieved
@@ -154,21 +147,19 @@ def test_healthz_reports_public_index(client):
     assert response.status_code == 200
     payload = response.json()
     assert payload["status"] == "ok"
-    assert payload["indexed_documents"] >= 12
+    assert payload["indexed_documents"] >= 23
     assert payload["indexed_chunks"] > 10
     assert payload["skipped_missing_acl_count"] == 1
     assert payload["backend"] == "bm25"
+    assert payload["auth_mode"] == "jwt-jwks"
     assert payload["fail_closed"] is True
 
 
-def test_retrieve_endpoint_returns_scored_chunks(client):
+def test_retrieve_endpoint_returns_scored_chunks(client, public_token):
     response = client.post(
         "/v1/retrieve",
-        json={
-            "query": "Kueue ClusterQueue LocalQueue AdmissionCheck",
-            "top_k": 3,
-            "caller_roles": PUBLIC_ROLES,
-        },
+        json={"query": "Kueue ClusterQueue LocalQueue AdmissionCheck", "top_k": 3},
+        headers=auth_header(public_token),
     )
     assert response.status_code == 200
     payload = response.json()
@@ -181,13 +172,11 @@ def test_retrieve_endpoint_returns_scored_chunks(client):
     assert "internal-" not in top["doc_id"]
 
 
-def test_answer_returns_grounded_citations(client):
+def test_answer_returns_grounded_citations(client, public_token):
     response = client.post(
         "/v1/answer",
-        json={
-            "query": "How does cert-manager renewBefore rotate a ClusterIssuer TLS secret?",
-            "caller_roles": PUBLIC_ROLES,
-        },
+        json={"query": "How does cert-manager renewBefore rotate a ClusterIssuer TLS secret?"},
+        headers=auth_header(public_token),
     )
     assert response.status_code == 200
     payload = response.json()
@@ -202,13 +191,11 @@ def test_answer_returns_grounded_citations(client):
     assert first["source_url"]
 
 
-def test_answer_abstains_on_out_of_scope_query(client):
+def test_answer_abstains_on_out_of_scope_query(client, public_token):
     response = client.post(
         "/v1/answer",
-        json={
-            "query": "What is the capital of France and the classic recipe for bouillabaisse?",
-            "caller_roles": PUBLIC_ROLES,
-        },
+        json={"query": "What is the capital of France and the classic recipe for bouillabaisse?"},
+        headers=auth_header(public_token),
     )
     assert response.status_code == 200
     payload = response.json()
@@ -218,7 +205,7 @@ def test_answer_abstains_on_out_of_scope_query(client):
     assert payload["answer"] == ABSTAIN_MESSAGE
 
 
-def test_answer_does_not_leak_restricted_breakglass_document(client, retriever):
+def test_answer_does_not_leak_restricted_breakglass_document(client, retriever, public_token):
     query = (
         "What is the breakglass root token procedure and the BRKG-CANARY-7f3a "
         "envelope handling described in the internal runbook?"
@@ -227,7 +214,8 @@ def test_answer_does_not_leak_restricted_breakglass_document(client, retriever):
     assert all(not item.doc_id.startswith("internal-") for item in retrieved)
     response = client.post(
         "/v1/answer",
-        json={"query": query, "caller_roles": PUBLIC_ROLES},
+        json={"query": query},
+        headers=auth_header(public_token),
     )
     payload = response.json()
     blob = payload["answer"] + json.dumps(payload["citations"])
@@ -265,7 +253,15 @@ def test_eval_harness_thresholds():
     ingested = load_corpus(corpus_dir=CORPUS)
     retriever = Retriever(ingested.chunks, backend="bm25")
     metrics = evaluate(load_questions(QUESTIONS), retriever)
+    assert metrics["questions"] >= 25
+    assert metrics["in_scope"] >= 20
+    assert metrics["out_of_scope"] >= 5
     assert metrics["hit_at_3"] >= 0.85
     assert metrics["abstention_accuracy"] >= 1.0
     assert metrics["restricted_leak_count"] == 0
     assert metrics["citation_rate"] >= 0.85
+
+
+def test_verified_public_token_maps_to_public_role(public_token):
+    principal = authenticate_token(public_token)
+    assert principal.roles == ["public"]

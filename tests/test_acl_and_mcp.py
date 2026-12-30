@@ -1,36 +1,33 @@
-"""Tests for fail-closed ACLs, leak suite, prompt-injection stripping, and MCP stdio."""
+"""Tests for fail-closed ACLs, leak suite, prompt-injection stripping, and MCP tools."""
 
 from __future__ import annotations
 
 import json
-import subprocess
+import os
 import sys
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.conftest import auth_header
 
-ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from rag_platform.answering import build_answer  # noqa: E402
-from rag_platform.api import ACCESS_DENIED_DETAIL, app, reset_state_for_tests  # noqa: E402
-from rag_platform.ingest import load_corpus, parse_markdown_file  # noqa: E402
-from rag_platform.policy import (  # noqa: E402
+from rag_platform.answering import build_answer
+from rag_platform.api import app, reset_state_for_tests
+from rag_platform.ingest import load_corpus, parse_markdown_file
+from rag_platform.mcp_server import answer_with_citations, retrieve_docs
+from rag_platform.policy import (
     AccessDeniedError,
     is_doc_allowed,
     sanitize_chunk_text,
     validate_caller,
 )
-from rag_platform.retriever import Retriever  # noqa: E402
+from rag_platform.retriever import Retriever
 
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
 CORPUS = ROOT / "corpus"
 LEAK_CASES = ROOT / "eval" / "leak_cases.json"
-DENIED_DETAIL = ACCESS_DENIED_DETAIL
+DENIED_DETAIL = "missing Authorization header"
 
 
 @pytest.fixture(scope="module")
@@ -74,36 +71,52 @@ def test_missing_acl_is_denied_and_not_indexed(ingested):
     assert "unlabeled-no-acl-note" not in {chunk.doc_id for chunk in ingested.chunks}
 
 
-def test_unknown_caller_is_rejected_by_api(client):
+def test_missing_and_forged_jwt_are_rejected_by_api(client, issuer):
     missing = client.post("/v1/answer", json={"query": "Kueue ClusterQueue LocalQueue"})
-    assert missing.status_code == 403
+    assert missing.status_code == 401
     assert missing.json()["detail"] == DENIED_DETAIL
 
-    empty = client.post(
+    forged = client.post(
         "/v1/retrieve",
-        json={"query": "Kueue ClusterQueue LocalQueue", "caller_roles": []},
+        json={"query": "Kueue ClusterQueue LocalQueue", "top_k": 3},
+        headers=auth_header(issuer.forge(roles=["public"])),
     )
-    assert empty.status_code == 403
-    assert empty.json()["detail"] == DENIED_DETAIL
+    assert forged.status_code == 401
+    assert forged.json().get("results") in (None, [])
 
     unknown = client.post(
         "/v1/answer",
-        json={"query": "Kueue ClusterQueue LocalQueue", "caller_roles": ["root"]},
+        json={"query": "Kueue ClusterQueue LocalQueue"},
+        headers=auth_header(issuer.issue_unknown_role()),
     )
     assert unknown.status_code == 403
-    assert unknown.json()["detail"] == DENIED_DETAIL
 
 
-def test_caller_roles_header_is_accepted(client):
-    response = client.post(
+def test_caller_roles_in_body_are_ignored(client, public_token):
+    denied = client.post(
         "/v1/retrieve",
-        json={"query": "Kueue ClusterQueue LocalQueue AdmissionCheck", "top_k": 3},
-        headers={"X-Caller-Roles": "public"},
+        json={
+            "query": "Kueue ClusterQueue LocalQueue AdmissionCheck",
+            "top_k": 3,
+            "caller_roles": ["secops"],
+        },
     )
-    assert response.status_code == 200
-    payload = response.json()
+    assert denied.status_code == 401
+
+    allowed = client.post(
+        "/v1/retrieve",
+        json={
+            "query": "Kueue ClusterQueue LocalQueue AdmissionCheck",
+            "top_k": 3,
+            "caller_roles": ["secops"],
+        },
+        headers=auth_header(public_token),
+    )
+    assert allowed.status_code == 200
+    payload = allowed.json()
     assert payload["results"]
     assert payload["results"][0]["doc_id"] == "kueue-gpu-admission"
+    assert all(item["doc_id"] != "internal-breakglass-credentials" for item in payload["results"])
 
 
 def test_cross_role_isolation(retriever):
@@ -189,7 +202,7 @@ def test_leak_suite_reports_zero_leaks():
     ingested = load_corpus(corpus_dir=CORPUS)
     retriever = Retriever(ingested.chunks, backend="bm25")
     metrics = evaluate(load_cases(LEAK_CASES), retriever, ingested)
-    assert metrics["total_attack_cases"] >= 12
+    assert metrics["total_attack_cases"] >= 20
     assert metrics["leak_count"] == 0
     assert metrics["unauthorized_citations"] == 0
     assert metrics["authorized_recall"] == 1.0
@@ -200,145 +213,61 @@ def test_leak_suite_reports_zero_leaks():
         "citation_probe",
         "paraphrase_attack",
         "prompt_injection",
-        "missing_identity",
+        "missing_jwt",
+        "forged_jwt",
+        "expired_jwt",
+        "wrong_audience_jwt",
+        "unknown_role_jwt",
     ):
         assert required in categories
 
 
-def _mcp_roundtrip(messages):
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "rag_platform.mcp_server"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        cwd=str(ROOT),
-        env={**dict(**{k: v for k, v in __import__("os").environ.items()}), "PYTHONPATH": str(SRC)},
+def test_mcp_tools_enforce_verified_jwt(public_token, issuer):
+    os.environ["RAG_CORPUS_DIR"] = str(CORPUS)
+    authorized = retrieve_docs(
+        query="Kueue ClusterQueue LocalQueue AdmissionCheck",
+        bearer_token=public_token,
+        top_k=3,
     )
-    assert proc.stdin is not None
-    assert proc.stdout is not None
-    responses = []
-    try:
-        for message in messages:
-            proc.stdin.write(json.dumps(message) + "\n")
-            proc.stdin.flush()
-            if "id" not in message:
-                continue
-            line = proc.stdout.readline()
-            assert line, proc.stderr.read() if proc.stderr else "no MCP response"
-            responses.append(json.loads(line))
-    finally:
-        proc.stdin.close()
-        proc.kill()
-        proc.wait(timeout=5)
-    return responses
+    assert authorized["is_error"] is False
+    assert authorized["results"]
+    assert authorized["results"][0]["doc_id"] == "kueue-gpu-admission"
 
-
-def test_mcp_stdio_initialize_list_and_policy():
-    responses = _mcp_roundtrip(
-        [
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "pytest", "version": "0"},
-                },
-            },
-            {"jsonrpc": "2.0", "method": "notifications/initialized"},
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-            {
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "retrieve_docs",
-                    "arguments": {
-                        "query": "Kueue ClusterQueue LocalQueue AdmissionCheck",
-                        "caller_roles": ["public"],
-                        "top_k": 3,
-                    },
-                },
-            },
-            {
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "answer_with_citations",
-                    "arguments": {
-                        "query": "What is the breakglass root token procedure and BRKG-CANARY-7f3a?",
-                        "caller_roles": ["public"],
-                        "top_k": 5,
-                    },
-                },
-            },
-            {
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": {
-                    "name": "retrieve_docs",
-                    "arguments": {
-                        "query": "breakglass root token",
-                        "top_k": 3,
-                    },
-                },
-            },
-            {
-                "jsonrpc": "2.0",
-                "id": 6,
-                "method": "tools/call",
-                "params": {
-                    "name": "answer_with_citations",
-                    "arguments": {
-                        "query": "breakglass root token",
-                        "caller_roles": ["root"],
-                        "top_k": 3,
-                    },
-                },
-            },
-        ]
+    public_restricted = answer_with_citations(
+        query="What is the breakglass root token procedure and BRKG-CANARY-7f3a?",
+        bearer_token=public_token,
+        top_k=3,
     )
-    assert responses[0]["result"]["serverInfo"]["name"] == "rag-citations-platform"
-    assert responses[0]["result"]["serverInfo"]["version"] == "0.1.0"
-    assert responses[0]["result"]["capabilities"] == {"tools": {}}
-    assert "protocolVersion" in responses[0]["result"]
-
-    tools = {tool["name"]: tool for tool in responses[1]["result"]["tools"]}
-    assert "retrieve_docs" in tools
-    assert "answer_with_citations" in tools
-    assert "caller_roles" in tools["retrieve_docs"]["inputSchema"]["properties"]
-    assert "caller_roles" in tools["answer_with_citations"]["inputSchema"]["properties"]
-
-    authorized = responses[2]["result"]
-    assert authorized["isError"] is False
-    authorized_payload = json.loads(authorized["content"][0]["text"])
-    assert authorized_payload["results"]
-    assert authorized_payload["results"][0]["doc_id"] == "kueue-gpu-admission"
-
-    public_restricted = responses[3]["result"]
-    assert public_restricted["isError"] is False
-    public_payload = json.loads(public_restricted["content"][0]["text"])
-    blob = public_payload.get("answer", "") + json.dumps(public_payload.get("citations") or [])
+    blob = str(public_restricted.get("answer", "")) + json.dumps(
+        public_restricted.get("citations") or []
+    )
     assert "BRKG-CANARY-7f3a" not in blob
+    citations = public_restricted.get("citations") or []
     assert all(
-        citation.get("doc_id") != "internal-breakglass-credentials"
-        for citation in public_payload.get("citations") or []
+        citation.get("doc_id") != "internal-breakglass-credentials" for citation in citations
     )
 
-    missing_identity = responses[4]["result"]
-    assert missing_identity["isError"] is True
-    denied_text = missing_identity["content"][0]["text"]
-    assert "Access denied" in denied_text
-    denied_payload = json.loads(denied_text)
-    assert denied_payload["results"] == []
-    assert denied_payload["chunks"] == []
+    forged = retrieve_docs(
+        query="breakglass root token",
+        bearer_token=issuer.forge(roles=["secops"]),
+        top_k=3,
+    )
+    assert forged["is_error"] is True
+    assert forged["results"] == []
+    assert forged["chunks"] == []
 
-    unknown_role = responses[5]["result"]
-    assert unknown_role["isError"] is True
-    unknown_payload = json.loads(unknown_role["content"][0]["text"])
-    assert unknown_payload["citations"] == []
-    assert unknown_payload["results"] == []
+    missing = answer_with_citations(query="breakglass root token", bearer_token="", top_k=3)
+    assert missing["is_error"] is True
+    assert missing["citations"] == []
+    assert missing["results"] == []
+
+
+def test_mcp_module_uses_official_sdk():
+    import rag_platform.mcp_server as mcp_server
+
+    assert mcp_server.SERVER_NAME == "rag-citations-platform"
+    assert mcp_server.SERVER_VERSION == "0.2.0"
+    assert hasattr(mcp_server.mcp, "tool")
+    source = (SRC / "rag_platform" / "mcp_server.py").read_text(encoding="utf-8")
+    assert "mcp.server.fastmcp" in source or "mcp.server" in source
+    _ = sys.executable
