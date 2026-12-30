@@ -28,11 +28,110 @@ jobs:
       - name: Run evaluation harness
         run: python eval/run_eval.py --min-hit3 0.85 --min-abstain 1.0 --json-out eval-report.json
 
+      - name: Run leak suite
+        run: python eval/leak_suite.py --max-leaks 0 --json-out leak-report.json
+
+      - name: MCP stdio smoke test
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          messages = [
+              {
+                  "jsonrpc": "2.0",
+                  "id": 1,
+                  "method": "initialize",
+                  "params": {
+                      "protocolVersion": "2024-11-05",
+                      "capabilities": {},
+                      "clientInfo": {"name": "ci", "version": "0"},
+                  },
+              },
+              {"jsonrpc": "2.0", "method": "notifications/initialized"},
+              {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+              {
+                  "jsonrpc": "2.0",
+                  "id": 3,
+                  "method": "tools/call",
+                  "params": {
+                      "name": "retrieve_docs",
+                      "arguments": {
+                          "query": "Kueue ClusterQueue LocalQueue AdmissionCheck",
+                          "caller_roles": ["public"],
+                          "top_k": 3,
+                      },
+                  },
+              },
+              {
+                  "jsonrpc": "2.0",
+                  "id": 4,
+                  "method": "tools/call",
+                  "params": {
+                      "name": "answer_with_citations",
+                      "arguments": {
+                          "query": "breakglass root token BRKG-CANARY-7f3a",
+                          "caller_roles": ["root"],
+                          "top_k": 3,
+                      },
+                  },
+              },
+          ]
+          proc = subprocess.Popen(
+              ["rag-citations-mcp"],
+              stdin=subprocess.PIPE,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+          )
+          responses = []
+          try:
+              for message in messages:
+                  proc.stdin.write(json.dumps(message) + "\n")
+                  proc.stdin.flush()
+                  if "id" not in message:
+                      continue
+                  line = proc.stdout.readline()
+                  if not line:
+                      sys.stderr.write(proc.stderr.read())
+                      raise SystemExit("MCP server returned no response")
+                  responses.append(json.loads(line))
+          finally:
+              proc.stdin.close()
+              proc.kill()
+              proc.wait(timeout=5)
+
+          init = responses[0]["result"]
+          assert init["serverInfo"]["name"] == "rag-citations-platform"
+          assert init["capabilities"] == {"tools": {}}
+          names = {tool["name"] for tool in responses[1]["result"]["tools"]}
+          assert names == {"retrieve_docs", "answer_with_citations"}
+          authorized = responses[2]["result"]
+          assert authorized["isError"] is False
+          payload = json.loads(authorized["content"][0]["text"])
+          assert payload["results"]
+          assert payload["results"][0]["doc_id"] == "kueue-gpu-admission"
+          denied = responses[3]["result"]
+          assert denied["isError"] is True
+          denied_payload = json.loads(denied["content"][0]["text"])
+          assert "Access denied" in denied["content"][0]["text"]
+          assert denied_payload.get("results") == []
+          assert denied_payload.get("chunks") == []
+          print("mcp stdio smoke passed")
+          PY
+
       - name: Upload evaluation report
         uses: actions/upload-artifact@v4
         with:
           name: eval-report
           path: eval-report.json
+
+      - name: Upload leak report
+        uses: actions/upload-artifact@v4
+        with:
+          name: leak-report
+          path: leak-report.json
 
   docker-and-manifests:
     runs-on: ubuntu-latest
@@ -65,16 +164,30 @@ jobs:
           import json
           payload = json.load(open("/tmp/healthz.json"))
           assert payload["status"] == "ok"
-          assert payload["indexed_documents"] == 10
+          assert payload["indexed_documents"] >= 12
           assert payload["indexed_chunks"] > 0
+          assert payload["skipped_missing_acl_count"] == 1
           assert payload["backend"] == "bm25"
+          assert payload["fail_closed"] is True
+          PY
+
+      - name: Verify answer without caller roles is denied
+        run: |
+          code=$(curl -s -o /tmp/denied.json -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/answer \
+            -H "Content-Type: application/json" \
+            -d '{"query":"How does a PodDisruptionBudget interact with kubectl drain during GPU node maintenance?"}')
+          test "$code" = "403"
+          python - <<'PY'
+          import json
+          payload = json.load(open("/tmp/denied.json"))
+          assert payload["detail"] == "Access denied: missing or unknown caller role"
           PY
 
       - name: Verify grounded answer with citations
         run: |
           curl -sf -X POST http://127.0.0.1:8080/v1/answer \
             -H "Content-Type: application/json" \
-            -d '{"query":"How does a PodDisruptionBudget interact with kubectl drain during GPU node maintenance?"}' \
+            -d '{"query":"How does a PodDisruptionBudget interact with kubectl drain during GPU node maintenance?","caller_roles":["public"]}' \
             | tee /tmp/answer.json
           python - <<'PY'
           import json

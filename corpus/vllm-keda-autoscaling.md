@@ -5,6 +5,7 @@ source_url: https://docs.platform.example/ml/vllm-keda-autoscaling
 updated_at: "2026-02-02"
 owner: ml-platform
 access: public
+acl: ["public"]
 ---
 
 # vLLM autoscaling with KEDA and waiting request metrics

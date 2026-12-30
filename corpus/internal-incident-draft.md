@@ -5,6 +5,7 @@ source_url: https://docs.platform.example/internal/incident-draft
 updated_at: "2026-03-21"
 owner: platform-sre
 access: internal
+acl: ["platform-admin", "secops"]
 ---
 
 # Internal incident draft notes

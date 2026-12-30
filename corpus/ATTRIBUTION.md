@@ -6,6 +6,6 @@ These notes are licensed under Apache-2.0, the same license as the rest of this 
 
 These are original notes. Product and project names such as Kubernetes, Kueue, cert-manager, External Secrets Operator, Argo CD, vLLM, KEDA, Istio, and Kanister identify the systems under discussion.
 
-Two documents carry `access: internal`. They exist so the indexer can prove that public mode excludes restricted material. They must not appear in the public index, retrieval results, answers, or citations.
+Ten notes carry `acl: ["public"]`. Two restricted notes carry document-level ACLs: `internal-breakglass-credentials` is limited to `secops`, and `internal-incident-draft` is limited to `platform-admin` and `secops`. A public sample note includes a planted prompt-injection sentence so answering can prove that instruction-like text is stripped. One scratch note has no ACL and no access field. Ingest must skip it. Restricted notes must not appear in retrieval results, answers, or citations for callers whose roles do not intersect the document ACL.
 
 `ATTRIBUTION.md` itself is not a retrieval document. The ingest path skips it because it has no YAML frontmatter block.

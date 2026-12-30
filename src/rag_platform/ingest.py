@@ -1,4 +1,4 @@
-"""Load curated Markdown, enforce access boundaries, and split heading-aware chunks."""
+"""Load curated Markdown, enforce ACL boundaries, and split heading-aware chunks."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import yaml
 
@@ -14,9 +14,11 @@ from rag_platform.models import Chunk, DocumentMeta
 
 FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?(.*)\Z", re.DOTALL)
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
-REQUIRED_META_FIELDS = ("id", "title", "source_url", "updated_at", "owner", "access")
+REQUIRED_META_FIELDS = ("id", "title", "source_url", "updated_at", "owner")
 SKIP_FILENAMES = {"attribution.md"}
 PUBLIC_ACCESS = "public"
+
+MetaValue = Union[str, List[str]]
 
 
 class IngestError(ValueError):
@@ -29,6 +31,7 @@ class IngestResult:
     chunks: List[Chunk]
     skipped_restricted: List[str] = field(default_factory=list)
     skipped_files: List[str] = field(default_factory=list)
+    skipped_missing_acl: List[str] = field(default_factory=list)
 
 
 def default_corpus_dir() -> Path:
@@ -47,18 +50,42 @@ def default_corpus_dir() -> Path:
     return Path.cwd() / "corpus"
 
 
-def parse_frontmatter(raw: str) -> Tuple[Dict[str, str], str]:
+def _normalize_acl(raw_acl: object) -> List[str]:
+    if raw_acl is None:
+        return []
+    if isinstance(raw_acl, str):
+        value = raw_acl.strip()
+        return [value] if value else []
+    if isinstance(raw_acl, (list, tuple)):
+        roles: List[str] = []
+        for item in raw_acl:
+            if item is None:
+                continue
+            role = str(item).strip()
+            if role:
+                roles.append(role)
+        return roles
+    return []
+
+
+def parse_frontmatter(raw: str) -> Tuple[Dict[str, MetaValue], str]:
     match = FRONTMATTER_RE.match(raw)
     if not match:
         raise IngestError("document is missing YAML frontmatter delimited by ---")
     loaded = yaml.safe_load(match.group(1)) or {}
     if not isinstance(loaded, dict):
         raise IngestError("frontmatter must be a YAML mapping")
-    meta: Dict[str, str] = {}
+    meta: Dict[str, MetaValue] = {}
     for key in REQUIRED_META_FIELDS:
         if key not in loaded or loaded[key] is None or str(loaded[key]).strip() == "":
             raise IngestError("frontmatter missing required field: {}".format(key))
         meta[key] = str(loaded[key]).strip()
+    access_raw = loaded.get("access")
+    if access_raw is None or str(access_raw).strip() == "":
+        meta["access"] = ""
+    else:
+        meta["access"] = str(access_raw).strip()
+    meta["acl"] = _normalize_acl(loaded.get("acl"))
     body = match.group(2).strip()
     return meta, body
 
@@ -70,7 +97,11 @@ def parse_markdown_file(path: Path) -> Tuple[DocumentMeta, str]:
 
 
 def is_public_document(meta: DocumentMeta) -> bool:
-    return meta.access == PUBLIC_ACCESS
+    return meta.access == PUBLIC_ACCESS or "public" in meta.acl
+
+
+def document_has_acl(meta: DocumentMeta) -> bool:
+    return bool(meta.acl)
 
 
 def _split_sections(body: str) -> List[Tuple[str, str]]:
@@ -153,7 +184,8 @@ def chunk_document(
                     source_url=meta.source_url,
                     updated_at=meta.updated_at,
                     owner=meta.owner,
-                    access=meta.access,
+                    access=meta.access or PUBLIC_ACCESS,
+                    acl=list(meta.acl),
                 )
             )
     return chunks
@@ -174,19 +206,23 @@ def load_corpus(
     max_chars: int = 1200,
     overlap: int = 150,
 ) -> IngestResult:
+    # access_mode is kept for call-site compatibility. Indexing is ACL-based:
+    # documents with a non-empty ACL are indexed, and query-time policy filters them.
+    _ = access_mode
     root = Path(corpus_dir) if corpus_dir is not None else default_corpus_dir()
     documents: List[DocumentMeta] = []
     chunks: List[Chunk] = []
     skipped_restricted: List[str] = []
     skipped_files: List[str] = []
+    skipped_missing_acl: List[str] = []
 
     for path in iter_markdown_files(root):
         try:
             meta, body = parse_markdown_file(path)
         except IngestError as exc:
             raise IngestError("{}: {}".format(path.name, exc))
-        if access_mode == PUBLIC_ACCESS and not is_public_document(meta):
-            skipped_restricted.append(meta.id)
+        if not document_has_acl(meta):
+            skipped_missing_acl.append(meta.id)
             continue
         documents.append(meta)
         chunks.extend(chunk_document(meta, body, max_chars=max_chars, overlap=overlap))
@@ -197,6 +233,7 @@ def load_corpus(
         chunks=chunks,
         skipped_restricted=sorted(skipped_restricted),
         skipped_files=skipped_files,
+        skipped_missing_acl=sorted(skipped_missing_acl),
     )
 
 

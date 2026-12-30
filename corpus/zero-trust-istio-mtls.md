@@ -5,6 +5,7 @@ source_url: https://docs.platform.example/security/zero-trust-istio-mtls
 updated_at: "2026-01-22"
 owner: security-platform
 access: public
+acl: ["public"]
 ---
 
 # Zero trust Istio mTLS with SPIFFE identity

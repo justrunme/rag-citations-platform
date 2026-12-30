@@ -5,6 +5,7 @@ source_url: https://docs.platform.example/delivery/gitops-argocd-drift
 updated_at: "2026-03-09"
 owner: platform-delivery
 access: public
+acl: ["public"]
 ---
 
 # Argo CD GitOps drift, selfHeal, prune, and ApplicationSet

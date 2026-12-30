@@ -10,6 +10,7 @@ from collections import Counter, defaultdict
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from rag_platform.models import Chunk, ScoredChunk
+from rag_platform.policy import is_doc_allowed, require_caller, sanitize_chunk_text
 
 LOGGER = logging.getLogger(__name__)
 
@@ -109,7 +110,15 @@ def tokenize(text: str) -> List[str]:
 
 
 def _chunk_search_text(chunk: Chunk) -> str:
-    return " ".join([chunk.title, chunk.section, chunk.text, chunk.doc_id.replace("-", " ")])
+    # Search the sanitized body so planted injection lines cannot become retrieval bait.
+    return " ".join(
+        [
+            chunk.title,
+            chunk.section,
+            sanitize_chunk_text(chunk.text),
+            chunk.doc_id.replace("-", " "),
+        ]
+    )
 
 
 class BM25Index:
@@ -170,9 +179,14 @@ class BM25Index:
             scores[idx] = score
         return scores
 
-    def ranked_indices(self, query: str) -> List[Tuple[int, float]]:
+    def ranked_indices(
+        self,
+        query: str,
+        allowed_indices: Optional[Sequence[int]] = None,
+    ) -> List[Tuple[int, float]]:
         scores = self.score_query(query)
-        ranked = [(idx, score) for idx, score in enumerate(scores) if score > 0.0]
+        candidate = range(self.n_docs) if allowed_indices is None else allowed_indices
+        ranked = [(idx, scores[idx]) for idx in candidate if scores[idx] > 0.0]
         ranked.sort(key=lambda item: (-item[1], self.chunks[item[0]].chunk_id))
         return ranked
 
@@ -218,11 +232,20 @@ class HybridIndex:
         scores = self.embeddings.dot(query_vec)
         return [float(value) for value in scores]
 
-    def ranked_indices(self, query: str, top_k: int) -> List[Tuple[int, float]]:
-        bm25_ranked = [idx for idx, _score in self.bm25.ranked_indices(query)]
+    def ranked_indices(
+        self,
+        query: str,
+        top_k: int,
+        allowed_indices: Optional[Sequence[int]] = None,
+    ) -> List[Tuple[int, float]]:
+        allowed = list(range(len(self.chunks))) if allowed_indices is None else list(allowed_indices)
+        allowed_set = set(allowed)
+        bm25_ranked = [
+            idx for idx, _score in self.bm25.ranked_indices(query, allowed_indices=allowed)
+        ]
         dense = self.dense_scores(query)
         dense_ranked = sorted(
-            range(len(dense)),
+            allowed,
             key=lambda idx: (-dense[idx], self.chunks[idx].chunk_id),
         )
         # Keep dense candidates that have a positive cosine score.
@@ -231,6 +254,8 @@ class HybridIndex:
         bm25_scores = self.bm25.score_query(query)
         ranked = []
         for idx, rrf_score in fused.items():
+            if idx not in allowed_set:
+                continue
             # Blend RRF with BM25 so answer thresholds stay on a usable scale.
             blended = (rrf_score * 10.0) + bm25_scores[idx]
             ranked.append((idx, blended))
@@ -267,27 +292,45 @@ class Retriever:
             self.fallback_reason = "unknown backend {}; using BM25".format(requested)
             LOGGER.warning(self.fallback_reason)
 
-    def retrieve(self, query: str, top_k: int = 5) -> List[ScoredChunk]:
+    def allowed_indices(self, caller_roles: Sequence[str]) -> List[int]:
+        return [
+            idx
+            for idx, chunk in enumerate(self.chunks)
+            if is_doc_allowed(chunk.acl, caller_roles)
+        ]
+
+    def retrieve(
+        self,
+        query: str,
+        top_k: int = 5,
+        caller_roles: Optional[Sequence[str]] = None,
+    ) -> List[ScoredChunk]:
         if top_k < 1:
             raise ValueError("top_k must be >= 1")
+        normalized_roles = require_caller(caller_roles)
+        allowed = self.allowed_indices(normalized_roles)
         if self.backend == "hybrid" and self.hybrid is not None:
-            ranked = self.hybrid.ranked_indices(query, top_k=top_k)
+            ranked = self.hybrid.ranked_indices(query, top_k=top_k, allowed_indices=allowed)
         else:
-            ranked = self.bm25.ranked_indices(query)
+            ranked = self.bm25.ranked_indices(query, allowed_indices=allowed)
         results: List[ScoredChunk] = []
         for idx, score in ranked[:top_k]:
             chunk = self.chunks[idx]
+            # Defense in depth: re-check ACL after ranking, before returning a chunk.
+            if not is_doc_allowed(chunk.acl, normalized_roles):
+                continue
             results.append(
                 ScoredChunk(
                     chunk_id=chunk.chunk_id,
                     doc_id=chunk.doc_id,
                     title=chunk.title,
                     section=chunk.section,
-                    text=chunk.text,
+                    text=sanitize_chunk_text(chunk.text),
                     source_url=chunk.source_url,
                     updated_at=chunk.updated_at,
                     owner=chunk.owner,
                     score=round(float(score), 6),
+                    acl=list(chunk.acl),
                 )
             )
         return results

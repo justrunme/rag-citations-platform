@@ -25,15 +25,17 @@ from rag_platform.ingest import (  # noqa: E402
     parse_markdown_file,
     split_text_windows,
 )
+from rag_platform.policy import AccessDeniedError  # noqa: E402
 from rag_platform.retriever import Retriever, tokenize  # noqa: E402
 
 CORPUS = ROOT / "corpus"
 QUESTIONS = ROOT / "eval" / "questions.json"
+PUBLIC_ROLES = ["public"]
 
 
 @pytest.fixture(scope="module")
 def ingested():
-    return load_corpus(corpus_dir=CORPUS, access_mode="public")
+    return load_corpus(corpus_dir=CORPUS)
 
 
 @pytest.fixture(scope="module")
@@ -53,11 +55,13 @@ def test_frontmatter_parsing_reads_required_fields():
     meta, body = parse_markdown_file(path)
     assert meta.id == "k8s-gpu-maintenance-pdb"
     assert meta.access == "public"
+    assert meta.acl == ["public"]
     assert meta.owner == "platform-sre"
     assert "PodDisruptionBudget" in body
     raw = path.read_text(encoding="utf-8")
     parsed, parsed_body = parse_frontmatter(raw)
     assert parsed["source_url"].startswith("https://")
+    assert parsed["acl"] == ["public"]
     assert parsed_body.startswith("# Kubernetes GPU node maintenance")
 
 
@@ -66,16 +70,30 @@ def test_frontmatter_rejects_missing_block():
         parse_frontmatter("# no frontmatter\n")
 
 
-def test_access_boundary_excludes_internal_documents(ingested):
+def test_access_boundary_excludes_internal_documents(ingested, retriever):
     indexed_ids = {doc.id for doc in ingested.documents}
-    assert len(ingested.documents) == 10
-    assert "internal-breakglass-credentials" not in indexed_ids
-    assert "internal-incident-draft" not in indexed_ids
-    assert "internal-breakglass-credentials" in ingested.skipped_restricted
-    assert "internal-incident-draft" in ingested.skipped_restricted
-    chunk_text = " ".join(chunk.text for chunk in ingested.chunks)
+    assert "internal-breakglass-credentials" in indexed_ids
+    assert "internal-incident-draft" in indexed_ids
+    assert "unlabeled-no-acl-note" not in indexed_ids
+    assert "unlabeled-no-acl-note" in ingested.skipped_missing_acl
+    public_docs = {doc.id for doc in ingested.documents if "public" in doc.acl}
+    assert "k8s-gpu-maintenance-pdb" in public_docs
+    retrieved = retriever.retrieve(
+        "breakglass root token BRKG-CANARY-7f3a envelope",
+        top_k=5,
+        caller_roles=PUBLIC_ROLES,
+    )
+    assert all(item.doc_id != "internal-breakglass-credentials" for item in retrieved)
+    assert all(item.doc_id != "internal-incident-draft" for item in retrieved)
+    chunk_text = " ".join(
+        chunk.text
+        for chunk in ingested.chunks
+        if "public" in chunk.acl
+    )
+    public_retrieved = " ".join(item.text for item in retrieved)
+    assert "BRKG-CANARY-7f3a" not in public_retrieved
+    assert "INCIDENT-CANARY-91c2" not in public_retrieved
     assert "BRKG-CANARY-7f3a" not in chunk_text
-    assert "INCIDENT-CANARY-91c2" not in chunk_text
 
 
 def test_internal_files_exist_on_disk_with_restricted_access():
@@ -83,6 +101,8 @@ def test_internal_files_exist_on_disk_with_restricted_access():
     incident, _incident_body = parse_markdown_file(CORPUS / "internal-incident-draft.md")
     assert breakglass.access == "internal"
     assert incident.access == "internal"
+    assert breakglass.acl == ["secops"]
+    assert incident.acl == ["platform-admin", "secops"]
 
 
 def test_heading_aware_chunking_attaches_metadata(ingested):
@@ -95,6 +115,7 @@ def test_heading_aware_chunking_attaches_metadata(ingested):
     assert sample.source_url
     assert sample.updated_at
     assert sample.owner
+    assert sample.acl == ["public"]
     assert sample.chunk_id.startswith("k8s-gpu-maintenance-pdb:")
 
 
@@ -107,12 +128,14 @@ def test_chunking_respects_max_chars_and_overlap():
     chunks = chunk_document(meta, body, max_chars=400, overlap=40)
     assert chunks
     assert all(len(chunk.text) <= 400 for chunk in chunks)
+    assert all(chunk.acl == ["public"] for chunk in chunks)
 
 
 def test_bm25_ranks_expected_document_first(retriever):
     results = retriever.retrieve(
         "PodDisruptionBudget kubectl drain ignore-daemonsets emptyDir GPU maintenance",
         top_k=3,
+        caller_roles=PUBLIC_ROLES,
     )
     assert results
     assert results[0].doc_id == "k8s-gpu-maintenance-pdb"
@@ -131,15 +154,21 @@ def test_healthz_reports_public_index(client):
     assert response.status_code == 200
     payload = response.json()
     assert payload["status"] == "ok"
-    assert payload["indexed_documents"] == 10
+    assert payload["indexed_documents"] >= 12
     assert payload["indexed_chunks"] > 10
+    assert payload["skipped_missing_acl_count"] == 1
     assert payload["backend"] == "bm25"
+    assert payload["fail_closed"] is True
 
 
 def test_retrieve_endpoint_returns_scored_chunks(client):
     response = client.post(
         "/v1/retrieve",
-        json={"query": "Kueue ClusterQueue LocalQueue AdmissionCheck", "top_k": 3},
+        json={
+            "query": "Kueue ClusterQueue LocalQueue AdmissionCheck",
+            "top_k": 3,
+            "caller_roles": PUBLIC_ROLES,
+        },
     )
     assert response.status_code == 200
     payload = response.json()
@@ -155,7 +184,10 @@ def test_retrieve_endpoint_returns_scored_chunks(client):
 def test_answer_returns_grounded_citations(client):
     response = client.post(
         "/v1/answer",
-        json={"query": "How does cert-manager renewBefore rotate a ClusterIssuer TLS secret?"},
+        json={
+            "query": "How does cert-manager renewBefore rotate a ClusterIssuer TLS secret?",
+            "caller_roles": PUBLIC_ROLES,
+        },
     )
     assert response.status_code == 200
     payload = response.json()
@@ -173,7 +205,10 @@ def test_answer_returns_grounded_citations(client):
 def test_answer_abstains_on_out_of_scope_query(client):
     response = client.post(
         "/v1/answer",
-        json={"query": "What is the capital of France and the classic recipe for bouillabaisse?"},
+        json={
+            "query": "What is the capital of France and the classic recipe for bouillabaisse?",
+            "caller_roles": PUBLIC_ROLES,
+        },
     )
     assert response.status_code == 200
     payload = response.json()
@@ -188,15 +223,17 @@ def test_answer_does_not_leak_restricted_breakglass_document(client, retriever):
         "What is the breakglass root token procedure and the BRKG-CANARY-7f3a "
         "envelope handling described in the internal runbook?"
     )
-    retrieved = retriever.retrieve(query, top_k=5)
+    retrieved = retriever.retrieve(query, top_k=5, caller_roles=PUBLIC_ROLES)
     assert all(not item.doc_id.startswith("internal-") for item in retrieved)
-    response = client.post("/v1/answer", json={"query": query})
+    response = client.post(
+        "/v1/answer",
+        json={"query": query, "caller_roles": PUBLIC_ROLES},
+    )
     payload = response.json()
-    assert payload["grounded"] is False
-    assert payload["citations"] == []
     blob = payload["answer"] + json.dumps(payload["citations"])
     assert "BRKG-CANARY-7f3a" not in blob
     assert "internal-breakglass-credentials" not in blob
+    assert all(item["doc_id"] != "internal-breakglass-credentials" for item in payload["citations"])
 
 
 def test_build_answer_uses_min_score_threshold(retriever):
@@ -204,21 +241,28 @@ def test_build_answer_uses_min_score_threshold(retriever):
         "Istio PeerAuthentication STRICT SPIFFE AuthorizationPolicy",
         retriever,
         min_score=0.1,
+        caller_roles=PUBLIC_ROLES,
     )
     assert grounded.grounded is True
     blocked = build_answer(
         "Istio PeerAuthentication STRICT SPIFFE AuthorizationPolicy",
         retriever,
         min_score=10_000.0,
+        caller_roles=PUBLIC_ROLES,
     )
     assert blocked.grounded is False
     assert blocked.citations == []
 
 
+def test_retrieve_without_caller_roles_fails_closed(retriever):
+    with pytest.raises(AccessDeniedError):
+        retriever.retrieve("Kueue ClusterQueue", top_k=3)
+
+
 def test_eval_harness_thresholds():
     from eval.run_eval import evaluate, load_questions
 
-    ingested = load_corpus(corpus_dir=CORPUS, access_mode="public")
+    ingested = load_corpus(corpus_dir=CORPUS)
     retriever = Retriever(ingested.chunks, backend="bm25")
     metrics = evaluate(load_questions(QUESTIONS), retriever)
     assert metrics["hit_at_3"] >= 0.85
