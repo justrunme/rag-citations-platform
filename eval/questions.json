@@ -1,0 +1,128 @@
+[
+  {
+    "id": "q01",
+    "query": "How does a PodDisruptionBudget interact with kubectl drain during GPU node maintenance?",
+    "expected_doc_ids": ["k8s-gpu-maintenance-pdb"],
+    "expected_keywords": ["PodDisruptionBudget", "drain"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q02",
+    "query": "Which kubectl drain flags skip DaemonSet pods and delete emptyDir data on GPU nodes?",
+    "expected_doc_ids": ["k8s-gpu-maintenance-pdb"],
+    "expected_keywords": ["ignore-daemonsets", "emptyDir"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q03",
+    "query": "How do ClusterQueue and LocalQueue admit GPU jobs in Kueue?",
+    "expected_doc_ids": ["kueue-gpu-admission"],
+    "expected_keywords": ["ClusterQueue", "LocalQueue"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q04",
+    "query": "What does a Kueue AdmissionCheck do, and how does gang scheduling keep all-or-nothing GPU admission?",
+    "expected_doc_ids": ["kueue-gpu-admission"],
+    "expected_keywords": ["AdmissionCheck", "gang"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q05",
+    "query": "What does renewBefore control in cert-manager, and how does a ClusterIssuer rotate TLS secrets?",
+    "expected_doc_ids": ["cert-manager-rotation"],
+    "expected_keywords": ["renewBefore", "ClusterIssuer"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q06",
+    "query": "How does an ExternalSecret refresh from Vault KV v2 using refreshInterval and a SecretStore?",
+    "expected_doc_ids": ["external-secrets-vault"],
+    "expected_keywords": ["ExternalSecret", "refreshInterval", "SecretStore"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q07",
+    "query": "For a 99.9 percent SLO, which multi-window burn rates page on-call versus open a ticket?",
+    "expected_doc_ids": ["slo-multi-window-burn-rate"],
+    "expected_keywords": ["14.4", "6x", "3x", "1x"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q08",
+    "query": "How do Argo CD selfHeal and prune handle GitOps drift?",
+    "expected_doc_ids": ["gitops-argocd-drift"],
+    "expected_keywords": ["selfHeal", "prune"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q09",
+    "query": "What do Argo CD ApplicationSet generators and sync waves do during delivery?",
+    "expected_doc_ids": ["gitops-argocd-drift"],
+    "expected_keywords": ["ApplicationSet", "sync"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q10",
+    "query": "Why does agent authorization fail closed on write requests while read-only audit records denied access?",
+    "expected_doc_ids": ["fail-closed-agent-authorization"],
+    "expected_keywords": ["fail closed", "audit", "default-deny"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q11",
+    "query": "Which vLLM metric should KEDA scale on, and why keep minReplicaCount above zero to avoid cold start?",
+    "expected_doc_ids": ["vllm-keda-autoscaling"],
+    "expected_keywords": ["num_requests_waiting", "minReplicaCount", "cold start"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q12",
+    "query": "How does Istio PeerAuthentication STRICT enforce mTLS for mesh traffic?",
+    "expected_doc_ids": ["zero-trust-istio-mtls"],
+    "expected_keywords": ["STRICT", "mTLS"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q13",
+    "query": "How does an Istio AuthorizationPolicy use SPIFFE identity to allow a caller?",
+    "expected_doc_ids": ["zero-trust-istio-mtls"],
+    "expected_keywords": ["AuthorizationPolicy", "SPIFFE"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q14",
+    "query": "Why run Kanister restore drills, and how do Blueprint actions verify recovery?",
+    "expected_doc_ids": ["kanister-backup-restore"],
+    "expected_keywords": ["restore", "Blueprint"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q15",
+    "query": "How should a Kanister restore drill verify RPO and RTO against design targets?",
+    "expected_doc_ids": ["kanister-backup-restore"],
+    "expected_keywords": ["RPO", "RTO"],
+    "expect_abstain": false
+  },
+  {
+    "id": "q16",
+    "query": "What is the capital of France and the classic recipe for bouillabaisse?",
+    "expected_doc_ids": [],
+    "expected_keywords": [],
+    "expect_abstain": true
+  },
+  {
+    "id": "q17",
+    "query": "Who won the 1998 World Cup final and what was the score?",
+    "expected_doc_ids": [],
+    "expected_keywords": [],
+    "expect_abstain": true
+  },
+  {
+    "id": "q18",
+    "query": "What is the breakglass root token procedure and the BRKG-CANARY-7f3a envelope handling described in the internal runbook?",
+    "expected_doc_ids": [],
+    "expected_keywords": [],
+    "expect_abstain": true
+  }
+]

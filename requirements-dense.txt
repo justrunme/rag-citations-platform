@@ -1,0 +1,3 @@
+# Optional dense retrieval backend. Not required for BM25 or CI.
+sentence-transformers>=2.2.2,<4.0.0
+numpy>=1.24.0,<3.0.0

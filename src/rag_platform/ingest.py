@@ -1,0 +1,204 @@
+"""Load curated Markdown, enforce access boundaries, and split heading-aware chunks."""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+import yaml
+
+from rag_platform.models import Chunk, DocumentMeta
+
+FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?(.*)\Z", re.DOTALL)
+HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
+REQUIRED_META_FIELDS = ("id", "title", "source_url", "updated_at", "owner", "access")
+SKIP_FILENAMES = {"attribution.md"}
+PUBLIC_ACCESS = "public"
+
+
+class IngestError(ValueError):
+    """Raised when a corpus document cannot be parsed."""
+
+
+@dataclass
+class IngestResult:
+    documents: List[DocumentMeta]
+    chunks: List[Chunk]
+    skipped_restricted: List[str] = field(default_factory=list)
+    skipped_files: List[str] = field(default_factory=list)
+
+
+def default_corpus_dir() -> Path:
+    env_dir = os.environ.get("RAG_CORPUS_DIR")
+    if env_dir:
+        return Path(env_dir)
+    here = Path(__file__).resolve()
+    candidates = [
+        Path.cwd() / "corpus",
+        here.parents[2] / "corpus",
+        Path("/app/corpus"),
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return Path.cwd() / "corpus"
+
+
+def parse_frontmatter(raw: str) -> Tuple[Dict[str, str], str]:
+    match = FRONTMATTER_RE.match(raw)
+    if not match:
+        raise IngestError("document is missing YAML frontmatter delimited by ---")
+    loaded = yaml.safe_load(match.group(1)) or {}
+    if not isinstance(loaded, dict):
+        raise IngestError("frontmatter must be a YAML mapping")
+    meta: Dict[str, str] = {}
+    for key in REQUIRED_META_FIELDS:
+        if key not in loaded or loaded[key] is None or str(loaded[key]).strip() == "":
+            raise IngestError("frontmatter missing required field: {}".format(key))
+        meta[key] = str(loaded[key]).strip()
+    body = match.group(2).strip()
+    return meta, body
+
+
+def parse_markdown_file(path: Path) -> Tuple[DocumentMeta, str]:
+    raw = path.read_text(encoding="utf-8")
+    meta_map, body = parse_frontmatter(raw)
+    return DocumentMeta(**meta_map), body
+
+
+def is_public_document(meta: DocumentMeta) -> bool:
+    return meta.access == PUBLIC_ACCESS
+
+
+def _split_sections(body: str) -> List[Tuple[str, str]]:
+    sections: List[Tuple[str, str]] = []
+    current_title = "Introduction"
+    current_lines: List[str] = []
+
+    def flush() -> None:
+        text = "\n".join(current_lines).strip()
+        if text:
+            sections.append((current_title, text))
+
+    for line in body.splitlines():
+        heading = HEADING_RE.match(line)
+        if heading:
+            flush()
+            current_title = heading.group(2).strip()
+            current_lines = [line]
+        else:
+            current_lines.append(line)
+    flush()
+    return sections
+
+
+def split_text_windows(text: str, max_chars: int, overlap: int) -> List[str]:
+    if max_chars <= 0:
+        raise ValueError("max_chars must be positive")
+    if overlap < 0:
+        raise ValueError("overlap must be non-negative")
+    if overlap >= max_chars:
+        raise ValueError("overlap must be smaller than max_chars")
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_chars:
+        return [cleaned]
+
+    windows: List[str] = []
+    start = 0
+    length = len(cleaned)
+    while start < length:
+        end = min(start + max_chars, length)
+        if end < length:
+            newline = cleaned.rfind("\n", start, end)
+            space = cleaned.rfind(" ", start, end)
+            break_at = newline if newline > start else space
+            if break_at > start:
+                end = break_at
+        piece = cleaned[start:end].strip()
+        if piece:
+            windows.append(piece)
+        if end >= length:
+            break
+        next_start = end - overlap
+        if next_start <= start:
+            next_start = start + 1
+        start = next_start
+    return windows
+
+
+def chunk_document(
+    meta: DocumentMeta,
+    body: str,
+    max_chars: int = 1200,
+    overlap: int = 150,
+) -> List[Chunk]:
+    chunks: List[Chunk] = []
+    sections = _split_sections(body)
+    chunk_index = 0
+    for section_title, section_text in sections:
+        for window in split_text_windows(section_text, max_chars=max_chars, overlap=overlap):
+            chunk_index += 1
+            chunks.append(
+                Chunk(
+                    chunk_id="{}:{:03d}".format(meta.id, chunk_index),
+                    doc_id=meta.id,
+                    title=meta.title,
+                    section=section_title,
+                    text=window,
+                    source_url=meta.source_url,
+                    updated_at=meta.updated_at,
+                    owner=meta.owner,
+                    access=meta.access,
+                )
+            )
+    return chunks
+
+
+def iter_markdown_files(corpus_dir: Path) -> Iterable[Path]:
+    if not corpus_dir.is_dir():
+        raise IngestError("corpus directory does not exist: {}".format(corpus_dir))
+    for path in sorted(corpus_dir.glob("*.md")):
+        if path.name.lower() in SKIP_FILENAMES:
+            continue
+        yield path
+
+
+def load_corpus(
+    corpus_dir: Optional[Path] = None,
+    access_mode: str = PUBLIC_ACCESS,
+    max_chars: int = 1200,
+    overlap: int = 150,
+) -> IngestResult:
+    root = Path(corpus_dir) if corpus_dir is not None else default_corpus_dir()
+    documents: List[DocumentMeta] = []
+    chunks: List[Chunk] = []
+    skipped_restricted: List[str] = []
+    skipped_files: List[str] = []
+
+    for path in iter_markdown_files(root):
+        try:
+            meta, body = parse_markdown_file(path)
+        except IngestError as exc:
+            raise IngestError("{}: {}".format(path.name, exc))
+        if access_mode == PUBLIC_ACCESS and not is_public_document(meta):
+            skipped_restricted.append(meta.id)
+            continue
+        documents.append(meta)
+        chunks.extend(chunk_document(meta, body, max_chars=max_chars, overlap=overlap))
+
+    documents.sort(key=lambda item: item.id)
+    return IngestResult(
+        documents=documents,
+        chunks=chunks,
+        skipped_restricted=sorted(skipped_restricted),
+        skipped_files=skipped_files,
+    )
+
+
+def indexed_doc_ids(chunks: Sequence[Chunk]) -> List[str]:
+    return sorted({chunk.doc_id for chunk in chunks})

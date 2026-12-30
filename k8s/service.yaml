@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-citations-platform
+  labels:
+    app: rag-citations-platform
+spec:
+  type: ClusterIP
+  selector:
+    app: rag-citations-platform
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

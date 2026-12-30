@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rag-platform"
+version = "0.1.0"
+description = "Local RAG retrieval service with access-boundary enforcement and grounded citations"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.9"
+authors = [{ name = "Andrey Lesnikov" }]
+dependencies = [
+  "fastapi>=0.110.0,<1.0.0",
+  "uvicorn[standard]>=0.27.0,<1.0.0",
+  "pydantic>=2.5.0,<3.0.0",
+  "pyyaml>=6.0.1,<7.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=7.4.0,<9.0.0",
+  "httpx>=0.26.0,<1.0.0",
+]
+dense = [
+  "sentence-transformers>=2.2.2,<4.0.0",
+  "numpy>=1.24.0,<3.0.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
