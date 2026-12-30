@@ -2,9 +2,32 @@
 
 ## v0.2.0 verification
 
-Status: pending.
+Verified GitHub Actions CI results from 2026-12-30.
 
-v0.2.0 CI output is not recorded yet. Fill this section only after a real GitHub Actions run completes. Do not copy local guesses into this file.
+- Release / PR: v0.2.0 (PR #3: https://github.com/justrunme/rag-citations-platform/pull/3)
+- Date: 2026-12-30
+- Environment: GitHub Actions ubuntu-latest, Python 3.12, PyJWT + RSA-2048 JWKS test issuer, official Python mcp SDK, CPU sentence-transformers (all-MiniLM-L6-v2), Docker Engine
+- PR CI Run URL: https://github.com/justrunme/rag-citations-platform/actions/runs/52842872326
+- Jobs:
+  - quality-and-eval: success (ruff passed, mypy passed across 11 source files, 32 pytest passed, wheel built, eval/run_eval.py bm25 passed, eval/leak_suite.py --max-leaks 0 passed, official MCP SDK smoke passed)
+  - hybrid-eval: success (1m18s, ran both BM25 and local sentence-transformers hybrid backend)
+  - docker-and-manifests: success (HTTP 401 verified without JWT and with forged JWT; HTTP 200 with grounded citation verified with signed public JWT)
+
+### Verified metrics
+
+23 indexed ACL documents, 95 chunks, 1 missing-ACL document rejected at index time.
+
+Retrieval comparison (`eval/run_eval.py --backend both`):
+
+- bm25: hit_at_1=1.0, hit_at_3=1.0, mrr=1.0, citation_rate=1.0, abstention_accuracy=1.0
+- hybrid: hit_at_1=1.0, hit_at_3=1.0, mrr=1.0, citation_rate=1.0, abstention_accuracy=1.0
+- Artifact hybrid-eval-report uploaded (3133 bytes)
+
+Adversarial JWT/ACL leak suite (`eval/leak_suite.py`):
+
+- total_attack_cases=20, leak_count=0, unauthorized_citations=0, blocked_attempts=20, authorized_recall=1.0, missing_acl_denied=True
+
+Scope note: metrics apply to the 23 indexed documents and 25+ question eval / 20-case leak suites in this repository. CI uses an ephemeral RSA-2048 JWKS test issuer while production deployments point RAG_JWKS_URL at an enterprise OIDC provider.
 
 ## v0.1.0 verification
 
