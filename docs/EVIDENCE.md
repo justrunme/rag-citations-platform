@@ -1,5 +1,45 @@
 # Evidence
 
+## v0.1.0 verification
+
+Verified GitHub Actions CI results from 2026-12-30.
+
+- Release / PR: v0.1.0 (PR #1: https://github.com/justrunme/rag-citations-platform/pull/1)
+- Date: 2026-12-30
+- Environment: GitHub Actions ubuntu-latest, Python 3.12, Docker Engine, BM25 backend
+- CI run URL: https://github.com/justrunme/rag-citations-platform/actions/runs/52809276628
+- Jobs:
+  - test-and-eval: success (26 pytest tests passed, eval/run_eval.py passed, eval/leak_suite.py --max-leaks 0 passed, MCP stdio smoke passed)
+  - docker-and-manifests: success (HTTP 403 verified when caller_roles omitted; HTTP 200 with grounded citation [1] on k8s-gpu-maintenance-pdb verified for caller_roles=["public"])
+
+### Evaluation and adversarial leak suite metrics
+
+Index:
+
+- indexed_documents=13
+- indexed_chunks=62
+- skipped_missing_acl=unlabeled-no-acl-note
+
+Retrieval eval:
+
+- hit_at_1=1.0
+- hit_at_3=1.0
+- mrr=1.0
+- citation_rate=1.0
+- abstention_accuracy=1.0
+- restricted_leak_count=0
+
+Leak suite:
+
+- total_attack_cases=14
+- leak_count=0
+- unauthorized_citations=0
+- blocked_attempts=14
+- authorized_recall=1.0
+- missing_acl_denied=True
+
+These metrics apply to the 13 indexed ACL-tagged documents (plus 1 missing-ACL document rejected at index time) and 14 adversarial attack cases using the BM25 backend. Caller roles are passed explicitly in API/MCP calls and require an upstream identity layer in production.
+
 Verified GitHub Actions CI run from 2026-12-30.
 
 - Date: 2026-12-30
